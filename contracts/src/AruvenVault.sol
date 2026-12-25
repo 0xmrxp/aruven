@@ -86,6 +86,8 @@ interface IAruvenVault {
 contract AruvenVault is IAruvenVault, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
+    struct SwapResult { uint256 amountSpent; uint256 amountOut; }
+
     // ---- roles ----
     bytes32 public constant AGENT_ROLE = keccak256("AGENT_ROLE");
     bytes32 public constant BURNER_ROLE = keccak256("BURNER_ROLE");
@@ -174,45 +176,68 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
         bytes calldata routerData,
         bytes32 reasonHash
     ) external nonReentrant onlyAgent {
+        _validateSwap(tokenIn, tokenOut, amountIn, router);
+        lastTradeAt = uint64(block.timestamp);
+
+        SwapResult memory result = _performSwap(
+            tokenIn, tokenOut, amountIn, amountOutMin, router, routerData
+        );
+        _enforceDailyLossCap();
+        emit TradeExecuted(tokenIn, tokenOut, result.amountSpent, result.amountOut, reasonHash);
+    }
+
+    function _validateSwap(address tokenIn, address tokenOut, uint256 amountIn, address router)
+        internal
+        view
+    {
         if (router == address(0)) revert ZeroAddress();
         if (!approvedRouter[router]) revert RouterNotApproved();
         if (!strategyToken[tokenIn] || !strategyToken[tokenOut]) revert TokenNotAllowed();
         if (tokenIn == tokenOut) revert WrongToken();
         if (amountIn == 0) revert BadAmount();
         if (block.timestamp < lastTradeAt + minInterval) revert CooldownActive();
-
         if (epochAnchorNav == 0) revert RiskNotInitialized();
-        uint256 bal = IERC20(tokenIn).balanceOf(address(this));
-        if (amountIn > Math.mulDiv(bal, maxTradeBps, 10_000)) revert TradeTooLarge();
 
-        // effects first (checks-effects-interactions): set cooldown before the external call
-        lastTradeAt = uint64(block.timestamp);
+        uint256 balance = IERC20(tokenIn).balanceOf(address(this));
+        if (amountIn > Math.mulDiv(balance, maxTradeBps, 10_000)) revert TradeTooLarge();
+    }
 
+    function _performSwap(
+        address tokenIn,
+        address tokenOut,
+        uint256 amountIn,
+        uint256 amountOutMin,
+        address router,
+        bytes calldata routerData
+    ) internal returns (SwapResult memory result) {
         uint256 beforeIn = IERC20(tokenIn).balanceOf(address(this));
         uint256 beforeOut = IERC20(tokenOut).balanceOf(address(this));
+
         IERC20(tokenIn).forceApprove(router, amountIn);
         // solhint-disable-next-line avoid-low-level-calls
-        (bool ok, ) = router.call(routerData);
+        (bool ok,) = router.call(routerData);
         if (!ok) revert BadRouterCall();
-        uint256 amountOut = IERC20(tokenOut).balanceOf(address(this)) - beforeOut;
-        uint256 afterIn = IERC20(tokenIn).balanceOf(address(this));
-        if (afterIn > beforeIn) revert BadRouterCall();
-        uint256 amountSpent = beforeIn - afterIn;
-        if (amountSpent == 0 || amountSpent > amountIn) revert BadRouterCall();
-        if (amountOut < amountOutMin) revert TooLittleOut();
-        IERC20(tokenIn).forceApprove(router, 0);
 
-        // Enforce loss from on-chain balances and governance-configured feeds.
-        // Agent-supplied loss reports are not trusted as the risk control.
+        uint256 afterIn = IERC20(tokenIn).balanceOf(address(this));
+        uint256 afterOut = IERC20(tokenOut).balanceOf(address(this));
+        if (afterIn > beforeIn || afterOut < beforeOut) revert BadRouterCall();
+
+        result.amountSpent = beforeIn - afterIn;
+        result.amountOut = afterOut - beforeOut;
+        if (result.amountSpent == 0 || result.amountSpent > amountIn) revert BadRouterCall();
+        if (result.amountOut < amountOutMin) revert TooLittleOut();
+
+        IERC20(tokenIn).forceApprove(router, 0);
+    }
+
+    function _enforceDailyLossCap() internal {
         uint256 currentNav = _currentNav();
         uint256 actualLoss = currentNav < epochAnchorNav ? epochAnchorNav - currentNav : 0;
         uint256 lossCap = Math.mulDiv(epochAnchorNav, dailyLossBps, 10_000);
         if (actualLoss > lossCap) revert DailyLossCapHit();
         epochLossUnits = actualLoss;
         emit EpochNavUpdated(epoch, currentNav, actualLoss);
-        emit TradeExecuted(tokenIn, tokenOut, amountSpent, amountOut, reasonHash);
     }
-
 
     // ---- burn leg ----
     /// @notice Burn vault-held $ARUVEN (BURNER_ROLE, e.g. epoch burn scheduler).
