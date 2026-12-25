@@ -133,11 +133,11 @@ class Signer:
             data,
             access_list,
         ]
-        signing_hash = keccak256(b"\\x02" + rlp_encode(unsigned_fields))
+        signing_hash = keccak256(b"\x02" + rlp_encode(unsigned_fields))
         r, signature_s, y_parity = secp256k1.sign(self._key, signing_hash)
         if y_parity not in (0, 1):
             raise SignerError("invalid ECDSA recovery parity")
 
         signed_fields = unsigned_fields + [y_parity, r, signature_s]
-        raw = b"\\x02" + rlp_encode(signed_fields)
+        raw = b"\x02" + rlp_encode(signed_fields)
         return "0x" + raw.hex()
