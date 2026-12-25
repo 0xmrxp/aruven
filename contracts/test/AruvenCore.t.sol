@@ -19,6 +19,18 @@ contract MockStable is ERC20 {
     }
 }
 
+contract MockPriceFeed {
+    uint8 public immutable decimals;
+    int256 public answer;
+    uint256 public updatedAt;
+    constructor(uint8 decimals_, int256 answer_) { decimals = decimals_; answer = answer_; updatedAt = block.timestamp; }
+    function setAnswer(int256 answer_) external { answer = answer_; updatedAt = block.timestamp; }
+    function setUpdatedAt(uint256 updatedAt_) external { updatedAt = updatedAt_; }
+    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80) {
+        return (1, answer, updatedAt, updatedAt, 1);
+    }
+}
+
 contract VaultHarness {
     // minimal router that "swaps": transfers amountIn out and sends amountOut of tokenOut
     function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOut, address vault) external {
@@ -33,6 +45,8 @@ contract AruvenCoreTest is Test {
     TimelockController timelock;
     AruvenGovernor governor;
     MockStable usdg;
+    MockPriceFeed usdgFeed;
+    MockPriceFeed aruvenFeed;
     VaultHarness router;
 
     address deployer = makeAddr("deployer");
@@ -56,6 +70,8 @@ contract AruvenCoreTest is Test {
         vm.prank(deployer);
         governor = new AruvenGovernor(IVotes(address(token)), timelock);
         usdg = new MockStable();
+        usdgFeed = new MockPriceFeed(8, 1e8);
+        aruvenFeed = new MockPriceFeed(8, 1e8);
         router = new VaultHarness();
         vm.warp(1_000_000); // ensure block.timestamp >> lastTradeAt(0) + minInterval
 
@@ -143,6 +159,12 @@ contract AruvenCoreTest is Test {
         vault.setStrategyToken(address(usdg), true);
         vm.prank(address(timelock));
         vault.setStrategyToken(address(token), true);
+        vm.startPrank(address(timelock));
+        vault.setPriceFeed(address(usdg), address(usdgFeed), 1 days);
+        vault.setPriceFeed(address(token), address(aruvenFeed), 1 days);
+        vault.setRouter(address(router), true);
+        vault.rollEpoch(bytes32("security-test"));
+        vm.stopPrank();
     }
 
     function test_SwapHappyPath() public {
@@ -236,15 +258,34 @@ contract AruvenCoreTest is Test {
 
     // ---------- vault: epoch / loss ----------
 
-    function test_ChargeLossCap() public {
-        vm.prank(address(timelock));
-        vault.rollEpoch(bytes32("head"), 100_000e18); // anchor NAV
-        vm.startPrank(agent);
-        vault.chargeLoss(1_000e18); // 1% — fine
-        vault.chargeLoss(1_000e18); // total 2% = exactly cap → still fine
+    function test_AgentCannotSelfReportLossAsRiskControl() public {
+        _seedVault(100_000e18, 0);
+        vm.prank(agent);
+        vm.expectRevert(IAruvenVault.RiskNotInitialized.selector);
+        vault.chargeLoss(1e18);
+    }
+
+    function test_DailyLossCapIsEnforcedFromOracleValuedNav() public {
+        _seedVault(100_000e18, 1_000_000e18);
+        bytes memory data = abi.encodeCall(
+            VaultHarness.swap,
+            (address(usdg), address(token), 5_000e18, 0, address(vault))
+        );
+        vm.prank(agent);
         vm.expectRevert(IAruvenVault.DailyLossCapHit.selector);
-        vault.chargeLoss(1); // one more wei breaches
-        vm.stopPrank();
+        vault.executeSwap(address(usdg), address(token), 5_000e18, 0, address(router), data, bytes32("loss"));
+    }
+
+    function test_UnapprovedRouterIsRejected() public {
+        _seedVault(100_000e18, 1_000_000e18);
+        VaultHarness rogueRouter = new VaultHarness();
+        bytes memory data = abi.encodeCall(
+            VaultHarness.swap,
+            (address(usdg), address(token), 5_000e18, 1, address(vault))
+        );
+        vm.prank(agent);
+        vm.expectRevert(IAruvenVault.RouterNotApproved.selector);
+        vault.executeSwap(address(usdg), address(token), 5_000e18, 1, address(rogueRouter), data, bytes32("router"));
     }
 
     // ---------- vault: params ----------
