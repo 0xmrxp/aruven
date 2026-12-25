@@ -6,6 +6,7 @@ import unittest
 
 from aruven_agent.config import AgentConfig, RiskConfig, StrategyConfig, TokenConfig, LLMConfig, JournalConfig
 from aruven_agent.journal import Journal
+from aruven_agent.executor import Executor, _selector
 from aruven_agent.risk import RiskGate
 from aruven_agent.screen import rsi, zscore
 from aruven_agent.strategy import MeanReversionStrategy, Scorer
@@ -138,6 +139,43 @@ class TestRiskGate(unittest.TestCase):
         ok, why = gate.check(prop, obs, last_trade_ts=_t.time() - 7200)
         self.assertFalse(ok)
         self.assertIn("soft cap", why)
+
+
+class TestExecutorCalldata(unittest.TestCase):
+    def test_execute_swap_calldata_uses_canonical_abi_head_and_tail(self):
+        cfg = make_cfg()
+        prop = Proposal(
+            token_in="usdg",
+            token_out="nvda",
+            amount_in=123,
+            expected_out=456,
+            reason="unit test",
+            score=Score("nvda", 80, -1.5, 0.1, 25),
+            slippage_bps=50,
+        )
+        router = "0x" + "e" * 40
+        reason_hash = "0x" + "ab" * 32
+
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"ARUVEN_ROUTER": router}):
+            calldata = Executor(cfg, chain=None, dry_run=False)._build_calldata(prop, reason_hash)
+
+        self.assertEqual(calldata[:10], "0x" + _selector("executeSwap(address,address,uint256,uint256,address,bytes,bytes32)"))
+        body = calldata[10:]
+        words = [body[i:i + 64] for i in range(0, 7 * 64, 64)]
+        self.assertEqual(words[0], "00" * 12 + ("c" * 40))
+        self.assertEqual(words[1], "00" * 12 + ("d" * 40))
+        self.assertEqual(int(words[2], 16), 123)
+        self.assertEqual(int(words[3], 16), 453)
+        self.assertEqual(words[4], "00" * 12 + ("e" * 40))
+        self.assertEqual(int(words[5], 16), 7 * 32)
+        self.assertEqual(words[6], "ab" * 32)
+
+        tail = body[(7 * 32) * 2:]
+        dynamic_length = int(tail[:64], 16)
+        dynamic_data = bytes.fromhex(tail[64:64 + dynamic_length * 2])
+        self.assertEqual(dynamic_length, 4 + 32 * 5)
+        self.assertEqual(dynamic_data[:4].hex(), _selector("swap(address,address,uint256,uint256,address)"))
 
 
 class TestScorer(unittest.TestCase):
