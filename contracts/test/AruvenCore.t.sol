@@ -50,6 +50,7 @@ contract AruvenCoreTest is Test {
     MockStable usdg;
     MockPriceFeed usdgFeed;
     MockPriceFeed aruvenFeed;
+    MockPriceFeed nativeEthFeed;
     VaultHarness router;
 
     address deployer = makeAddr("deployer");
@@ -75,6 +76,7 @@ contract AruvenCoreTest is Test {
         usdg = new MockStable();
         usdgFeed = new MockPriceFeed(8, 1e8);
         aruvenFeed = new MockPriceFeed(8, 1e8);
+        nativeEthFeed = new MockPriceFeed(8, 2_000e8);
         router = new VaultHarness();
         hookDeployer = new AruvenFeeHookDeployer();
         vm.warp(1_000_000); // ensure block.timestamp >> lastTradeAt(0) + minInterval
@@ -291,6 +293,31 @@ contract AruvenCoreTest is Test {
         vm.prank(agent);
         vault.executeSwap(address(usdg), address(token), 5_000e18, 3_000e18, address(router), data, bytes32("boundary"));
         assertEq(vault.epochLossUnits(), 2_000e18);
+    }
+
+    function test_NativeEthBalanceIsIncludedInNav() public {
+        _seedVault(100_000e18, 1_000_000e18);
+        vm.deal(address(vault), 2 ether);
+        vm.prank(address(timelock));
+        vault.setNativePriceFeed(address(nativeEthFeed), 1 days);
+        assertEq(vault.currentNav(), 1_104_000e18);
+    }
+
+    function test_NativeEthWithoutConfiguredFeedFailsClosed() public {
+        _seedVault(100_000e18, 1_000_000e18);
+        vm.deal(address(vault), 1 ether);
+        vm.expectRevert(IAruvenVault.PriceFeedMissing.selector);
+        vault.currentNav();
+    }
+
+    function test_StaleNativeEthOracleBlocksNav() public {
+        _seedVault(100_000e18, 1_000_000e18);
+        vm.deal(address(vault), 1 ether);
+        vm.prank(address(timelock));
+        vault.setNativePriceFeed(address(nativeEthFeed), 1 days);
+        nativeEthFeed.setUpdatedAt(block.timestamp - 2 days);
+        vm.expectRevert(IAruvenVault.StalePrice.selector);
+        vault.currentNav();
     }
 
     function test_StaleOraclePriceBlocksNavAndTrading() public {
