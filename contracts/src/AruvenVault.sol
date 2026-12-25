@@ -82,7 +82,7 @@ interface IAruvenVault {
 ///
 ///      Risk limits are enforced IN CONTRACT, not in agent code: even a fully
 ///      compromised agent cannot drain the treasury — worst case it trades
-///      badly within the per-trade and daily-loss caps.
+///      badly within the per-trade and epoch-loss caps.
 
 contract AruvenVault is IAruvenVault, ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -100,12 +100,12 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
     // ---- risk limits (contract-enforced) ----
     /// @notice Max fraction of a token's vault balance swap-able in one trade, in bps (e.g. 500 = 5%).
     uint256 public maxTradeBps;
-    /// @notice Max daily net loss of the vault NAV (as measured by
-    ///         loss-accounting in this contract) in bps of NAV (e.g. 200 = 2%).
+    /// @notice Max net loss of the vault NAV from the current epoch anchor,
+    ///         expressed in bps of anchor NAV (e.g. 200 = 2%). This is not a rolling 24h limit.
     uint256 public dailyLossBps;
     /// @notice Minimum seconds between agent trades (anti-spam / circuit breaker time).
     uint256 public minInterval;
-    /// @notice Anchor NAV for daily-loss accounting, set at epoch start.
+    /// @notice Anchor NAV for epoch-loss accounting, set by rollEpoch().
     uint256 public epochAnchorNav;
     /// @notice Loss accumulated in the current epoch (in "loss units": stablecoin-denominated value).
     uint256 public epochLossUnits;
@@ -131,7 +131,7 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
     /// @param admin_      governance timelock
     /// @param aruven_     the $ARUVEN token
     /// @param maxTradeBps_ initial per-trade cap (bps of vault balance)
-    /// @param dailyLossBps_ initial daily loss cap (bps of NAV)
+    /// @param dailyLossBps_ initial epoch loss cap (bps of anchor NAV)
     /// @param minInterval_  initial min seconds between trades
     constructor(address admin_, address aruven_, uint256 maxTradeBps_, uint256 dailyLossBps_, uint256 minInterval_) {
         if (admin_ == address(0) || aruven_ == address(0)) revert ZeroAddress();
