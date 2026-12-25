@@ -465,6 +465,12 @@ contract AruvenCoreTest is Test {
         assertEq(usdg.balanceOf(localVault), 85e18);
         assertEq(usdg.balanceOf(address(vault)), 15e18);
         assertEq(usdg.balanceOf(routerAddress), 0);
+
+        vm.deal(routerAddress, 100 ether);
+        revenueRouter.distributeNative(100 ether);
+        assertEq(localVault.balance, 85 ether);
+        assertEq(address(vault).balance, 15 ether);
+        assertEq(routerAddress.balance, 0);
     }
 
     event Launch(address indexed token, address indexed vault, address indexed creator, uint256 feeShareBps, bytes32 metaHash);
