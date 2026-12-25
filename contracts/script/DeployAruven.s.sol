@@ -23,7 +23,7 @@ contract DeployAruven is Script {
     uint256 constant INITIAL_SUPPLY = 1_000_000_000e18; // full 1B into fair launch receiver
     uint48 constant TIMELOCK_DELAY = 48 hours;
     uint256 constant MAX_TRADE_BPS = 500; // 5% of token balance per trade
-    uint256 constant DAILY_LOSS_BPS = 200; // 2% of NAV daily loss cap
+    uint256 constant EPOCH_LOSS_BPS = 200; // 2% loss cap from epoch NAV anchor
     uint256 constant MIN_INTERVAL = 3600; // 1h between agent trades
     uint256 constant FACTORY_MIN_SHARE_BPS = 1_000; // 10% minimum revenue share
 
@@ -51,7 +51,7 @@ contract DeployAruven is Script {
         token = new AruvenToken(address(timelock), launchReceiver, INITIAL_SUPPLY);
 
         // 3. Vault: admin = timelock
-        vault = new AruvenVault(address(timelock), address(token), MAX_TRADE_BPS, DAILY_LOSS_BPS, MIN_INTERVAL);
+        vault = new AruvenVault(address(timelock), address(token), MAX_TRADE_BPS, EPOCH_LOSS_BPS, MIN_INTERVAL);
 
         // 4. Governor: proposals drive the timelock
         governor = new AruvenGovernor(token, timelock);
