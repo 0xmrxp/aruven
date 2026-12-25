@@ -6,6 +6,10 @@ import {AruvenVault} from "./AruvenVault.sol";
 import {AruvenRevenueShareRouter} from "./AruvenRevenueShareRouter.sol";
 import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 
+interface IAruvenFeeHookDeployer {
+    function predictAddress(address poolManager, address router, address governance, bytes32 salt) external view returns (address);
+}
+
 interface IAruvenFeeHookRegistration {
     function vault() external view returns (address);
     function hookGovernance() external view returns (address);
@@ -43,6 +47,7 @@ contract AruvenFactory {
     address public immutable flagshipVault;
     /// @notice Minimum share (bps) enforced for third-party launches.
     uint256 public immutable minShareBps;
+    address public immutable hookDeployer;
 
     /// @notice Router deployed for each third-party vault.
     mapping(address => address) public revenueRouterForVault;
@@ -65,12 +70,13 @@ contract AruvenFactory {
     /// @param aruvenGovernance_ flagship governance timelock
     /// @param flagshipVault_   flagship treasury (revenue share receiver)
     /// @param minShareBps_     minimum enforced share for third parties (e.g. 1000 = 10%)
-    constructor(address aruvenGovernance_, address flagshipVault_, uint256 minShareBps_) {
-        if (aruvenGovernance_ == address(0) || flagshipVault_ == address(0)) revert ZeroAddress();
+    constructor(address aruvenGovernance_, address flagshipVault_, uint256 minShareBps_, address hookDeployer_) {
+        if (aruvenGovernance_ == address(0) || flagshipVault_ == address(0) || hookDeployer_ == address(0)) revert ZeroAddress();
         if (minShareBps_ > MAX_SHARE_BPS) revert ShareTooHigh();
         aruvenGovernance = aruvenGovernance_;
         flagshipVault = flagshipVault_;
         minShareBps = minShareBps_;
+        hookDeployer = hookDeployer_;
     }
 
     /// @notice Deploy a third-party agent-run token stack.
@@ -128,19 +134,24 @@ contract AruvenFactory {
         return feeHookForVault[vault] != address(0);
     }
 
-    function registerFeeHook(address vault, address hook) external {
+    function registerFeeHook(address vault, address poolManager, bytes32 salt, address hook) external {
         address router = revenueRouterForVault[vault];
         if (router == address(0)) revert UnknownVault();
         if (msg.sender != creatorForVault[vault]) revert NotLaunchCreator();
         if (feeHookForVault[vault] != address(0)) revert HookAlreadyRegistered();
         if (hook == address(0) || hook.code.length == 0) revert InvalidFeeHook();
         if ((uint160(hook) & 0x3fff) != 0x40) revert InvalidFeeHook();
+        if (poolManager == address(0)) revert InvalidFeeHook();
+        address expected = IAruvenFeeHookDeployer(hookDeployer).predictAddress(
+            poolManager, router, hookGovernanceForVault[vault], salt
+        );
+        if (expected != hook) revert InvalidFeeHook();
 
         IAruvenFeeHookRegistration candidate = IAruvenFeeHookRegistration(hook);
         if (
             candidate.vault() != router ||
             candidate.hookGovernance() != hookGovernanceForVault[vault] ||
-            candidate.poolManager() == address(0)
+            candidate.poolManager() != poolManager
         ) revert InvalidFeeHook();
 
         Hooks.Permissions memory p = candidate.getHookPermissions();
