@@ -79,6 +79,7 @@ interface IAruvenVault {
     error InvalidPrice();
     error StalePrice();
     error InvalidRiskParams();
+    error ManualLossReportingDisabled();
 }
 
 contract AruvenVault is IAruvenVault, ReentrancyGuard {
@@ -238,7 +239,7 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
     ///         Loss is derived from on-chain balances and trusted feeds in
     ///         executeSwap, so a compromised agent cannot skip the check.
     function chargeLoss(uint256) external pure {
-        revert RiskNotInitialized();
+        revert ManualLossReportingDisabled();
     }
 
     function _currentNav() internal view returns (uint256 nav) {
