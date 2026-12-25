@@ -10,7 +10,7 @@ Foundry project: the full ARUVEN contract suite.
 | `src/AruvenVault.sol` | Treasury + strategy host: fee intake, approved-router swaps, oracle-valued NAV and contract-enforced epoch loss cap |
 | `src/AruvenHook.sol` / `src/AruvenFeeHook.sol` | Uniswap v4 hook: takes a per-pool protocol fee and transfers it to its immutable fee recipient |
 | `src/AruvenGovernor.sol` | OZ Governor (CountingSimple + Votes + 5% quorum + TimelockControl): the only privileged path |
-| `src/AruvenFactory.sol` | Deploys third-party token/vault stacks and an immutable fee-split router |\n| `src/AruvenRevenueShareRouter.sol` | Splits received fees between the local vault and flagship treasury using immutable destinations and BPS |
+| `src/AruvenFactory.sol` | Deploys third-party token/vault stacks and an immutable fee-split router |\n| `src/AruvenRevenueShareRouter.sol` | Splits received fees between the local vault and flagship treasury using immutable destinations and BPS |\n| `src/AruvenFeeHookDeployer.sol` | CREATE2 deployer that produces the official v4 hook at an AFTER_SWAP-permission address |
 | `script/DeployAruven.s.sol` | Full flagship deployment (timelock → token → vault → governor → factory) |
 
 ## Build & test
