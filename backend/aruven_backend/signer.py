@@ -73,6 +73,8 @@ class Signer:
         return "0x" + h[-20:].hex()
 
     def sign_hash(self, msg_hash: bytes) -> tuple[int, int, int]:
+        if not isinstance(msg_hash, bytes) or len(msg_hash) != 32:
+            raise SignerError("message hash must be exactly 32 bytes")
         from . import secp256k1
         return secp256k1.sign(self._key, msg_hash)
 
