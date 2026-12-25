@@ -6,6 +6,7 @@ import {AruvenToken} from "../src/AruvenToken.sol";
 import {AruvenVault} from "../src/AruvenVault.sol";
 import {IAruvenVault} from "../src/AruvenVault.sol";
 import {AruvenFactory} from "../src/AruvenFactory.sol";
+import {AruvenRevenueShareRouter} from "../src/AruvenRevenueShareRouter.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {AruvenGovernor} from "../src/AruvenGovernor.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
@@ -388,6 +389,29 @@ contract AruvenCoreTest is Test {
         assertEq(AruvenToken(t).balanceOf(alice), 100_000e18);
         assertEq(AruvenToken(t).name(), "Aruven");
         assertEq(AruvenVault(v).admin(), address(timelock));
+    }
+
+
+    function test_FactoryRevenueRouterSplitsFees() public {
+        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000);
+        vm.prank(alice);
+        (, address localVault) = factory.launch(
+            address(timelock), alice, 100_000e18, 1_500, MAX_TRADE_BPS, DAILY_LOSS_BPS, MIN_INTERVAL, bytes32("meta")
+        );
+
+        address routerAddress = factory.revenueRouterForVault(localVault);
+        assertTrue(routerAddress != address(0));
+        AruvenRevenueShareRouter revenueRouter = AruvenRevenueShareRouter(routerAddress);
+        assertEq(revenueRouter.feeShareBps(), 1_500);
+        assertEq(address(revenueRouter.localVault()), localVault);
+        assertEq(address(revenueRouter.flagshipVault()), address(vault));
+
+        usdg.mint(routerAddress, 100e18);
+        revenueRouter.distribute(address(usdg), 100e18);
+
+        assertEq(usdg.balanceOf(localVault), 85e18);
+        assertEq(usdg.balanceOf(address(vault)), 15e18);
+        assertEq(usdg.balanceOf(routerAddress), 0);
     }
 
     event Launch(address indexed token, address indexed vault, address indexed creator, uint256 feeShareBps, bytes32 metaHash);
