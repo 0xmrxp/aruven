@@ -44,3 +44,7 @@ jobs:
         env:
           PYTHONPATH: backend
         run: python -m pytest backend/tests -q
+      - name: Run agent tests
+        env:
+          PYTHONPATH: agent
+        run: python -m pytest agent/tests -q
