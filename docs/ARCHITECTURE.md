@@ -8,9 +8,12 @@ Complete system breakdown: contracts, agent, backend, frontend, and the economic
 ┌────────────────────────────── Robinhood Chain (chainId 4663) ─────────────────────────────┐
 │                                                                                           │
 │   Uniswap v4 PoolManager                                                                 │
-│   ├── Pool: $ARUVEN / $NVDA-token   ── AruvenHook (fee router)                            │
-│   └── Pool: $ARUVEN / $USDG         ── AruvenHook (fee router)                            │
+│   ├── Pool: $ARUVEN / $NVDA-token   ── AruvenFeeHook                                      │
+│   └── Pool: $ARUVEN / $USDG         ── AruvenFeeHook                                      │
 │         │ swap fees                                                                       │
+│         ▼                                                                                 │
+│   AruvenRevenueShareRouter ── immutable split ── local vault + flagship treasury         │
+│         │                                                                                 │
 │         ▼                                                                                 │
 │   AruvenVault  ── holds: NVDA-token, USDG, $ARUVEN, ETH                                   │
 │   │   • receives protocol fees from the hook                                              │
@@ -47,7 +50,7 @@ Complete system breakdown: contracts, agent, backend, frontend, and the economic
 |---|---|---|
 | `AruvenToken` | ERC-20, capped supply 1B, burnable | Standard OZ `ERC20Burnable` + `ERC20Capped` — no owner functions that mint. Ownership renounced post-launch. |
 | `AruvenHook` | Uniswap v4 hook on both pools | `afterSwap` → takes protocol fee (bps, governance-settable, capped at e.g. 300bps) → routes to vault. Also exposes `lastFeeEvent()` for indexing. |
-| `AruvenVault` | Treasury + strategy host | Holds all protocol assets. `executeSwap` restricted to `agentExecutor` (an address governed by timelock). View functions for full accounting. Emits `TradeExecuted(tokenIn, tokenOut, amountIn, amountOut, reason)`. |
+| `AruvenVault` | Treasury + strategy host | Holds strategy assets. `executeSwap` requires a timelock-approved router, token allowlist, fresh USD price feeds, per-trade cap, cooldown, and oracle-valued epoch loss cap. |\n| `AruvenRevenueShareRouter` | Immutable fee split | Splits fees between the local vault and flagship treasury. The third-party hook must use this router as its immutable fee recipient. |
 | `Governor + Timelock` | OZ GovernorVotes + TimelockController | Proposal threshold ~0.4% supply, voting period 3 days, quorum 5%, timelock 48h. |
 
 **What we explicitly do NOT do** (lessons from auditing the $AI pattern):
@@ -67,7 +70,7 @@ The autonomous trader pipeline, built for Robinhood Chain:
 6. **Execute** — swap from vault via `executeSwap`, slippage-bounded.
 7. **Journal** — append every decision + tx hash to the public journal (signed, hash-chained; the head hash is checkpointed on-chain each epoch).
 
-**Security posture:** the agent wallet can only call `vault.executeSwap` with whitelisted tokens and bounded sizes. Even a full agent compromise cannot drain the treasury — worst case it trades badly within limits, and the journal + risk gates make that visible within one epoch (1 hour).
+**Security posture:** the agent wallet can only call `vault.executeSwap` through a governance-approved router and whitelisted tokens. The vault computes NAV from configured, fresh USD feeds after each swap and rejects trades that exceed the epoch loss budget. Oracle selection and router approval remain explicit governance trust assumptions.
 
 ## 4. Backend
 
@@ -108,7 +111,7 @@ Open-source code cannot force anyone to pay. Enforcement comes from WHERE the fe
 |---|---|---|
 | Agent/backend code | fee routing in Python | none — deletable in a fork. Never the primary path. |
 | Hand-deployed contracts | copy source, change treasury address | weak — immutability locks a deployed instance, not the fork. |
-| **AruvenFactory (primary)** | third parties launch through our factory; the 15% fee split to the ARUVEN treasury is baked into the bytecode the factory deploys, not a parameter | strong — removing the split requires redeploying a new pool (kills liquidity and holders). Same retention model as major protocol factories. |
+| **AruvenFactory + RevenueShareRouter (primary)** | factory deploys an immutable router with fixed local/flagship destinations and BPS. The third-party `AruvenFeeHook` must be deployed with that router as its immutable fee recipient; until this hook wiring is completed, the share is not active | strong after hook wiring — router callers cannot alter the split or destinations. |
 | Non-technical (support) | Source-available license (Uniswap-BSL-style: free use, commercial = pay), "ARUVEN-powered" badge, indexer/dashboard integration only for factory launches, cluster liquidity & shared agent infra | soft moat — serious teams comply for clean legal/listing posture and visibility. |
 
 Honest limits: nothing stops a from-scratch clone signing "ARUVEN-style" (as pump.fun clones prove). What we retain: the name, the audited code, the dashboard, and the easiest on-ramp.
@@ -117,7 +120,7 @@ Honest limits: nothing stops a from-scratch clone signing "ARUVEN-style" (as pum
 
 Every launch through the factory is indexed and listed on the ARUVEN frontend:
 
-- Auto-discovery: `Launch(token, vault, hook, creator, params)` event from the factory → indexer → public directory.
+- Auto-discovery: `Launch(token, vault, creator, feeShareBps, metaHash)` and `RevenueRouterCreated(vault, router, feeShareBps)` events from the factory → indexer → public directory.
 - Per-deployment page: token name/symbol/CA, vault CA + live holdings/NAV, hook fee config, agent journal feed (same components as the main $ARUVEN dashboard), PnL vs benchmark, creator links.
 - Verified badge only for factory launches; forks/clones are not indexed — this is the visibility moat in §7a.
 - API: `/deployments` on the public API for terminals and other apps to consume.
