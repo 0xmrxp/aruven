@@ -11,12 +11,13 @@ import {TimelockController} from "@openzeppelin/contracts/governance/TimelockCon
 
 /// @title DeployAruven
 /// @notice Full flagship deployment: timelock -> token -> vault -> governor -> factory.
-/// @dev Run against Robinhood Chain testnet (46630) first:
-///        forge script script/DeployAruven.s.sol --rpc-url $RH_TESTNET_RPC \
-///          --broadcast --verify -vvv
-///      Roles wired at deploy: governor = timelock PROPOSER/CANCELLER, executor open,
-///      timelock admin self-held. AGENT_ROLE/BURNER_ROLE are granted post-deploy by
-///      a governance proposal (do NOT hand them out at deploy time).
+/// @dev Run against the intended chain with explicit environment configuration:
+///        EXPECTED_CHAIN_ID=46630 LAUNCH_RECEIVER=0x... AGENT_ADDRESS=0x... \
+///        BURNER_ADDRESS=0x... PRIVATE_KEY=... forge script script/DeployAruven.s.sol \
+///          --rpc-url $RH_TESTNET_RPC --broadcast --verify -vvv
+///      The deployer is removed from DEFAULT_ADMIN_ROLE before the broadcast ends.
+///      The timelock retains its self-admin role; Governor is proposer/canceller and
+///      the executor role remains open.
 contract DeployAruven is Script {
     // Launch parameters (tune before broadcast)
     uint256 constant INITIAL_SUPPLY = 1_000_000_000e18; // full 1B into fair launch receiver
@@ -29,7 +30,14 @@ contract DeployAruven is Script {
     function run() external returns (AruvenToken token, AruvenVault vault, AruvenGovernor governor, AruvenFactory factory) {
         uint256 pk = vm.envUint("PRIVATE_KEY");
         address deployer = vm.addr(pk);
-        address launchReceiver = vm.envOr("LAUNCH_RECEIVER", deployer); // fair-launch contract/hot wallet
+        uint256 expectedChainId = vm.envUint("EXPECTED_CHAIN_ID");
+        address launchReceiver = vm.envAddress("LAUNCH_RECEIVER");
+        address agentAddress = vm.envAddress("AGENT_ADDRESS");
+        address burnerAddress = vm.envAddress("BURNER_ADDRESS");
+        require(expectedChainId != 0 && block.chainid == expectedChainId, "Unexpected chain ID");
+        require(launchReceiver != address(0), "Zero launch receiver");
+        require(agentAddress != address(0) && burnerAddress != address(0), "Zero operational role address");
+        require(agentAddress != deployer && burnerAddress != deployer, "Separate deployer and operators");
 
         vm.startBroadcast(pk);
 
@@ -52,12 +60,16 @@ contract DeployAruven is Script {
         AruvenFeeHookDeployer hookDeployer = new AruvenFeeHookDeployer();
         factory = new AruvenFactory(address(timelock), address(vault), FACTORY_MIN_SHARE_BPS, address(hookDeployer));
 
-        // 6. Hand timelock control to governance: governor as PROPOSER+CANCELLER,
-        //    then drop the deployer's admin role (keep it for the bootstrap window).
+        // 6. Wire the operational roles on the timelock. AruvenVault checks these
+        //    roles against its immutable admin (the timelock), not against itself.
         timelock.grantRole(timelock.PROPOSER_ROLE(), address(governor));
         timelock.grantRole(timelock.CANCELLER_ROLE(), address(governor));
-        // NOTE: do NOT revoke the deployer DEFAULT_ADMIN_ROLE here — keep it for the
-        // bootstrap phase (granting AGENT_ROLE etc.); revoke in a first governance proposal.
+        timelock.grantRole(vault.AGENT_ROLE(), agentAddress);
+        timelock.grantRole(vault.BURNER_ROLE(), burnerAddress);
+
+        // 7. Remove the deployer from the admin set immediately. Timelock retains
+        //    DEFAULT_ADMIN_ROLE for itself, so future role changes require governance.
+        timelock.revokeRole(bytes32(0), deployer);
 
         vm.stopBroadcast();
 
