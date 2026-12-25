@@ -124,6 +124,10 @@ contract AruvenFactory {
     ///         revenue router. Fee-share activation is explicit and auditable.
     /// @dev The hook itself must be deployed at an AFTER_SWAP permission address
     ///      (low 14 bits == 0x40), normally via CREATE2 salt mining.
+    function isRevenueShareActive(address vault) external view returns (bool) {
+        return feeHookForVault[vault] != address(0);
+    }
+
     function registerFeeHook(address vault, address hook) external {
         address router = revenueRouterForVault[vault];
         if (router == address(0)) revert UnknownVault();
