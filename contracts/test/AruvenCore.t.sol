@@ -325,7 +325,7 @@ contract AruvenCoreTest is Test {
 
     function test_TradeCapCannotExceed100Pct() public {
         vm.prank(address(timelock));
-        vm.expectRevert(IAruvenVault.BadAmount.selector);
+        vm.expectRevert(IAruvenVault.InvalidRiskParams.selector);
         vault.setRiskParams(10_001, 100, 60);
     }
 
