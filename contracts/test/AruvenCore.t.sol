@@ -262,7 +262,7 @@ contract AruvenCoreTest is Test {
     function test_AgentCannotSelfReportLossAsRiskControl() public {
         _seedVault(100_000e18, 0);
         vm.prank(agent);
-        vm.expectRevert(IAruvenVault.RiskNotInitialized.selector);
+        vm.expectRevert(IAruvenVault.ManualLossReportingDisabled.selector);
         vault.chargeLoss(1e18);
     }
 
