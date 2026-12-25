@@ -4,6 +4,14 @@ pragma solidity ^0.8.26;
 import {AruvenToken} from "./AruvenToken.sol";
 import {AruvenVault} from "./AruvenVault.sol";
 import {AruvenRevenueShareRouter} from "./AruvenRevenueShareRouter.sol";
+import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
+
+interface IAruvenFeeHookRegistration {
+    function vault() external view returns (address);
+    function hookGovernance() external view returns (address);
+    function poolManager() external view returns (address);
+    function getHookPermissions() external pure returns (Hooks.Permissions memory);
+}
 
 /// @title AruvenFactory
 /// @notice Deploys the ARUVEN stack (token + vault) for the flagship $ARUVEN
@@ -27,6 +35,7 @@ contract AruvenFactory {
     /// @param metaHash keccak256 of the deployment's metadata blob (name, symbol, socials)
     event Launch(address indexed token, address indexed vault, address indexed creator, uint256 feeShareBps, bytes32 metaHash);
     event RevenueRouterCreated(address indexed vault, address indexed router, uint256 feeShareBps);
+    event RevenueShareActivated(address indexed vault, address indexed router, address indexed hook, uint256 feeShareBps);
 
     /// @notice Governance/admin of the flagship ecosystem (timelock).
     address public immutable aruvenGovernance;
@@ -37,6 +46,9 @@ contract AruvenFactory {
 
     /// @notice Router deployed for each third-party vault.
     mapping(address => address) public revenueRouterForVault;
+    mapping(address => address) public creatorForVault;
+    mapping(address => address) public hookGovernanceForVault;
+    mapping(address => address) public feeHookForVault;
 
     /// @notice Hard cap on fee share so governance can never set absurd levels.
     uint256 public constant MAX_SHARE_BPS = 2_000; // 20%
@@ -45,6 +57,10 @@ contract AruvenFactory {
     error ShareTooHigh();
     error ZeroAddress();
     error BadParams();
+    error UnknownVault();
+    error NotLaunchCreator();
+    error HookAlreadyRegistered();
+    error InvalidFeeHook();
 
     /// @param aruvenGovernance_ flagship governance timelock
     /// @param flagshipVault_   flagship treasury (revenue share receiver)
@@ -99,7 +115,43 @@ contract AruvenFactory {
         token = address(t);
         vault = address(v);
         revenueRouterForVault[vault] = address(revenueRouter);
+        creatorForVault[vault] = msg.sender;
+        hookGovernanceForVault[vault] = initialOwner;
         emit RevenueRouterCreated(vault, address(revenueRouter), feeShareBps);
         emit Launch(token, vault, msg.sender, feeShareBps, metaHash);
     }
+    /// @notice Register the Uniswap v4 hook wired to this launch's immutable
+    ///         revenue router. Fee-share activation is explicit and auditable.
+    /// @dev The hook itself must be deployed at an AFTER_SWAP permission address
+    ///      (low 14 bits == 0x40), normally via CREATE2 salt mining.
+    function registerFeeHook(address vault, address hook) external {
+        address router = revenueRouterForVault[vault];
+        if (router == address(0)) revert UnknownVault();
+        if (msg.sender != creatorForVault[vault]) revert NotLaunchCreator();
+        if (feeHookForVault[vault] != address(0)) revert HookAlreadyRegistered();
+        if (hook == address(0) || hook.code.length == 0) revert InvalidFeeHook();
+        if ((uint160(hook) & 0x3fff) != 0x40) revert InvalidFeeHook();
+
+        IAruvenFeeHookRegistration candidate = IAruvenFeeHookRegistration(hook);
+        if (
+            candidate.vault() != router ||
+            candidate.hookGovernance() != hookGovernanceForVault[vault] ||
+            candidate.poolManager() == address(0)
+        ) revert InvalidFeeHook();
+
+        Hooks.Permissions memory p = candidate.getHookPermissions();
+        if (
+            !p.afterSwap ||
+            p.beforeInitialize || p.afterInitialize ||
+            p.beforeAddLiquidity || p.afterAddLiquidity ||
+            p.beforeRemoveLiquidity || p.afterRemoveLiquidity ||
+            p.beforeSwap || p.beforeDonate || p.afterDonate ||
+            p.beforeSwapReturnDelta || p.afterSwapReturnDelta ||
+            p.afterAddLiquidityReturnDelta || p.afterRemoveLiquidityReturnDelta
+        ) revert InvalidFeeHook();
+
+        feeHookForVault[vault] = hook;
+        emit RevenueShareActivated(vault, router, hook, AruvenRevenueShareRouter(router).feeShareBps());
+    }
+
 }
