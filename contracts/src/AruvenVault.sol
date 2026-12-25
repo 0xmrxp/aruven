@@ -25,6 +25,12 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 ///      Risk limits are enforced IN CONTRACT, not in agent code: even a fully
 ///      compromised agent cannot drain the treasury — worst case it trades
 ///      badly within the per-trade and daily-loss caps.
+/// @notice Chainlink-compatible USD price feed.
+interface IAruvenPriceFeed {
+    function decimals() external view returns (uint8);
+    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80);
+}
+
 interface IAruvenVault {
     /// @notice A strategy swap executed by the agent.
     /// @param tokenIn   asset sold from the vault
@@ -102,13 +108,7 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
     uint256 public epoch;
 
     // ---- state ----
-    /// @notice Chainlink-compatible USD price feed.
-interface IAruvenPriceFeed {
-    function decimals() external view returns (uint8);
-    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80);
-}
-
-/// @notice The ARUVEN token (for burns and NAV accounting).
+    /// @notice The ARUVEN token (for burns and NAV accounting).
     IERC20Burnable public immutable aruven;
     /// @notice Tokens the agent may trade (whitelist).
     mapping(address => bool) public strategyToken;
@@ -257,7 +257,7 @@ interface IAruvenPriceFeed {
         uint8 tokenDecimals = IERC20Metadata(token).decimals();
         if (feedDecimals > 36 || tokenDecimals > 36) revert InvalidPrice();
         (uint80 roundId, int256 answer,, uint256 updatedAt, uint80 answeredInRound) = oracle.latestRoundData();
-        if (answer <= 0 || updatedAt == 0 || answeredInRound < roundId || updatedAt > block.timestamp) revert InvalidPrice();
+        if (answer <= 0 || uint256(answer) > type(uint128).max || updatedAt == 0 || answeredInRound < roundId || updatedAt > block.timestamp) revert InvalidPrice();
         if (block.timestamp - updatedAt > ageLimit) revert StalePrice();
         uint256 scale = 10 ** (uint256(feedDecimals) + uint256(tokenDecimals));
         uint256 balance = IERC20(token).balanceOf(address(this));
