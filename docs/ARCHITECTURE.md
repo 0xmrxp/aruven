@@ -5,7 +5,7 @@ Complete system breakdown: contracts, agent, backend, frontend, and the economic
 ## 1. System overview
 
 ```
-┌────────────────────────────── Robinhood Chain (chainId 4663) ─────────────────────────────┐
+┌────────────────────────────── Robinhood Chain (testnet chainId 46630) ─────────────────────────────┐
 │                                                                                           │
 │   Uniswap v4 PoolManager                                                                 │
 │   ├── Pool: $ARUVEN / $NVDA-token   ── AruvenFeeHook                                      │
@@ -50,7 +50,7 @@ Complete system breakdown: contracts, agent, backend, frontend, and the economic
 |---|---|---|
 | `AruvenToken` | ERC-20, capped supply 1B, burnable | Standard OZ `ERC20Burnable` + `ERC20Capped` — no owner functions that mint. Ownership renounced post-launch. |
 | `AruvenHook` | Uniswap v4 hook on both pools | `afterSwap` → takes protocol fee (bps, governance-settable, capped at e.g. 300bps) → routes to vault. Also exposes `lastFeeEvent()` for indexing. |
-| `AruvenVault` | Treasury + strategy host | Holds strategy assets. `executeSwap` requires a timelock-approved router, token allowlist, fresh USD price feeds, per-trade cap, cooldown, and oracle-valued epoch loss cap. |\n| `AruvenRevenueShareRouter` | Immutable fee split | Splits fees between the local vault and flagship treasury. The third-party hook must use this router as its immutable fee recipient. |\n| `AruvenFeeHookDeployer` | CREATE2 hook deployment | Mines/deploys the official AFTER_SWAP hook; the factory recomputes the CREATE2 address and checks router/governance wiring before marking the share active. |
+| `AruvenVault` | Treasury + strategy host | Holds strategy assets. `executeSwap` requires a timelock-approved router, token allowlist, fresh USD feeds for ERC-20 and native ETH holdings, per-trade cap, cooldown, and oracle-valued epoch loss cap. |\n| `AruvenRevenueShareRouter` | Immutable fee split | Splits fees between the local vault and flagship treasury. The third-party hook must use this router as its immutable fee recipient. |\n| `AruvenFeeHookDeployer` | CREATE2 hook deployment | Mines/deploys the official AFTER_SWAP hook; the factory recomputes the CREATE2 address and checks router/governance wiring before marking the share active. |
 | `Governor + Timelock` | OZ GovernorVotes + TimelockController | Proposal threshold ~0.4% supply, voting period 3 days, quorum 5%, timelock 48h. |
 
 **What we explicitly do NOT do** (lessons from auditing the $AI pattern):
@@ -60,17 +60,17 @@ Complete system breakdown: contracts, agent, backend, frontend, and the economic
 
 ## 3. Agent (the "autonomous trader")
 
-The autonomous trader pipeline, built for Robinhood Chain:
+The autonomous trader pipeline, built for Robinhood Chain testnet (chainId 46630):
 
 1. **Screen** — liquidity, volume, spread, volatility of the vault's tradable pairs.
 2. **Score** — strategy ranking from journal history + on-chain pool state.
 3. **Strategy** — mean-reversion / momentum on $ARUVEN pairs, delta-neutral USDG parking.
-4. **Risk gate** — hard limits enforced both in agent code AND in the vault contract (max position %, daily loss cap, drawdown halt).
+4. **Risk gate** — hard limits enforced both in agent code AND in the vault contract (max position %, epoch-anchored loss cap, drawdown halt).
 5. **LLM review** — final sanity check on each proposed trade (model call with structured output; the review is journaled).
 6. **Execute** — swap from vault via `executeSwap`, slippage-bounded.
 7. **Journal** — append every decision + tx hash to the public journal (signed, hash-chained; the head hash is checkpointed on-chain each epoch).
 
-**Security posture:** the agent wallet can only call `vault.executeSwap` through a governance-approved router and whitelisted tokens. The vault computes NAV from configured, fresh USD feeds after each swap and rejects trades that exceed the epoch loss budget. Oracle selection and router approval remain explicit governance trust assumptions.
+**Security posture:** the agent wallet can only call `vault.executeSwap` through a governance-approved router and whitelisted tokens. The vault computes NAV from configured, fresh USD feeds for ERC-20 and native ETH holdings after each swap and rejects trades that exceed the epoch loss budget. The loss budget is measured from `epochAnchorNav`; it is not a rolling 24-hour limit and changes only when governance rolls an epoch. Oracle selection and router approval remain explicit governance trust assumptions.
 
 ## 4. Backend
 
@@ -136,4 +136,4 @@ Every launch through the factory is indexed and listed on the ARUVEN frontend:
 | VPS | $0 | already owned |
 | Headroom | remainder | for a second domain or extra gas if mainnet gas spikes |
 
-The $15 is genuinely enough for the full contract deployment. The real cost is dev time; that's the founder's equity.
+The historical $15 estimate is not a deployment guarantee; verify current gas, RPC, verification, liquidity, and operational costs before deployment. The real cost is dev time; that's the founder's equity.

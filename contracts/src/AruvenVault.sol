@@ -42,6 +42,7 @@ interface IAruvenVault {
     event StrategyTokenUpdated(address indexed token, bool allowed);
     event RouterUpdated(address indexed router, bool allowed);
     event PriceFeedUpdated(address indexed token, address indexed feed, uint32 maxAge);
+    event NativePriceFeedUpdated(address indexed feed, uint32 maxAge);
     event EpochNavUpdated(uint256 indexed epoch, uint256 nav, uint256 loss);
 
     // ---- errors ----
@@ -81,7 +82,7 @@ interface IAruvenVault {
 ///
 ///      Risk limits are enforced IN CONTRACT, not in agent code: even a fully
 ///      compromised agent cannot drain the treasury — worst case it trades
-///      badly within the per-trade and daily-loss caps.
+///      badly within the per-trade and epoch-loss caps.
 
 contract AruvenVault is IAruvenVault, ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -99,12 +100,12 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
     // ---- risk limits (contract-enforced) ----
     /// @notice Max fraction of a token's vault balance swap-able in one trade, in bps (e.g. 500 = 5%).
     uint256 public maxTradeBps;
-    /// @notice Max daily net loss of the vault NAV (as measured by
-    ///         loss-accounting in this contract) in bps of NAV (e.g. 200 = 2%).
+    /// @notice Max net loss of the vault NAV from the current epoch anchor,
+    ///         expressed in bps of anchor NAV (e.g. 200 = 2%). This is not a rolling 24h limit.
     uint256 public dailyLossBps;
     /// @notice Minimum seconds between agent trades (anti-spam / circuit breaker time).
     uint256 public minInterval;
-    /// @notice Anchor NAV for daily-loss accounting, set at epoch start.
+    /// @notice Anchor NAV for epoch-loss accounting, set by rollEpoch().
     uint256 public epochAnchorNav;
     /// @notice Loss accumulated in the current epoch (in "loss units": stablecoin-denominated value).
     uint256 public epochLossUnits;
@@ -121,13 +122,16 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
     mapping(address => bool) public approvedRouter;
     mapping(address => address) public priceFeed;
     mapping(address => uint32) public maxPriceAge;
+    /// @notice USD price feed and freshness bound for native ETH held by the vault.
+    address public nativePriceFeed;
+    uint32 public nativeMaxPriceAge;
     /// @notice Timestamp of the last agent trade.
     uint64 public lastTradeAt;
 
     /// @param admin_      governance timelock
     /// @param aruven_     the $ARUVEN token
     /// @param maxTradeBps_ initial per-trade cap (bps of vault balance)
-    /// @param dailyLossBps_ initial daily loss cap (bps of NAV)
+    /// @param dailyLossBps_ initial epoch loss cap (bps of anchor NAV)
     /// @param minInterval_  initial min seconds between trades
     constructor(address admin_, address aruven_, uint256 maxTradeBps_, uint256 dailyLossBps_, uint256 minInterval_) {
         if (admin_ == address(0) || aruven_ == address(0)) revert ZeroAddress();
@@ -279,6 +283,26 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
             address token = _strategyTokens[i];
             if (strategyToken[token]) nav += _tokenValue(token);
         }
+        // Native ETH can enter through protocol fees. Include it in NAV so
+        // epoch loss checks cannot ignore treasury value held outside ERC-20s.
+        if (address(this).balance != 0) nav += _nativeValue();
+    }
+
+    function _nativeValue() internal view returns (uint256) {
+        address feed = nativePriceFeed;
+        uint32 ageLimit = nativeMaxPriceAge;
+        if (feed == address(0) || ageLimit == 0) revert PriceFeedMissing();
+        IAruvenPriceFeed oracle = IAruvenPriceFeed(feed);
+        uint8 feedDecimals = oracle.decimals();
+        if (feedDecimals > 36) revert InvalidPrice();
+        (uint80 roundId, int256 answer,, uint256 updatedAt, uint80 answeredInRound) = oracle.latestRoundData();
+        if (
+            answer <= 0 || uint256(answer) > type(uint128).max || updatedAt == 0
+                || answeredInRound < roundId || updatedAt > block.timestamp
+        ) revert InvalidPrice();
+        if (block.timestamp - updatedAt > ageLimit) revert StalePrice();
+        // ETH balance is denominated in wei (18 decimals); result is USD 1e18.
+        return Math.mulDiv(address(this).balance, uint256(answer), 10 ** uint256(feedDecimals));
     }
 
     function _tokenValue(address token) internal view returns (uint256) {
@@ -334,6 +358,15 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
         priceFeed[token] = feed;
         maxPriceAge[token] = maxAge;
         emit PriceFeedUpdated(token, feed, maxAge);
+    }
+
+    /// @notice Configure the trusted USD feed used to value native ETH holdings.
+    function setNativePriceFeed(address feed, uint32 maxAge) external onlyAdmin {
+        if (feed == address(0) || maxAge == 0) revert ZeroAddress();
+        if (IAruvenPriceFeed(feed).decimals() > 36) revert InvalidPrice();
+        nativePriceFeed = feed;
+        nativeMaxPriceAge = maxAge;
+        emit NativePriceFeedUpdated(feed, maxAge);
     }
 
     function currentNav() external view returns (uint256) {
