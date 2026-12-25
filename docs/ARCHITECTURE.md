@@ -50,7 +50,7 @@ Complete system breakdown: contracts, agent, backend, frontend, and the economic
 |---|---|---|
 | `AruvenToken` | ERC-20, capped supply 1B, burnable | Standard OZ `ERC20Burnable` + `ERC20Capped` — no owner functions that mint. Ownership renounced post-launch. |
 | `AruvenHook` | Uniswap v4 hook on both pools | `afterSwap` → takes protocol fee (bps, governance-settable, capped at e.g. 300bps) → routes to vault. Also exposes `lastFeeEvent()` for indexing. |
-| `AruvenVault` | Treasury + strategy host | Holds strategy assets. `executeSwap` requires a timelock-approved router, token allowlist, fresh USD price feeds, per-trade cap, cooldown, and oracle-valued epoch loss cap. |\n| `AruvenRevenueShareRouter` | Immutable fee split | Splits fees between the local vault and flagship treasury. The third-party hook must use this router as its immutable fee recipient. |
+| `AruvenVault` | Treasury + strategy host | Holds strategy assets. `executeSwap` requires a timelock-approved router, token allowlist, fresh USD price feeds, per-trade cap, cooldown, and oracle-valued epoch loss cap. |\n| `AruvenRevenueShareRouter` | Immutable fee split | Splits fees between the local vault and flagship treasury. The third-party hook must use this router as its immutable fee recipient. |\n| `AruvenFeeHookDeployer` | CREATE2 hook deployment | Mines/deploys the official AFTER_SWAP hook; the factory recomputes the CREATE2 address and checks router/governance wiring before marking the share active. |
 | `Governor + Timelock` | OZ GovernorVotes + TimelockController | Proposal threshold ~0.4% supply, voting period 3 days, quorum 5%, timelock 48h. |
 
 **What we explicitly do NOT do** (lessons from auditing the $AI pattern):
