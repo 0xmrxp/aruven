@@ -57,8 +57,8 @@ class Signer:
             self._key = bytes.fromhex(key)
         except ValueError as exc:
             raise SignerError("private key must be hexadecimal") from exc
-        if chain_id <= 0:
-            raise SignerError("chain_id must be positive")
+        if not isinstance(chain_id, int) or isinstance(chain_id, bool) or chain_id <= 0:
+            raise SignerError("chain_id must be a positive integer")
         self.chain_id = chain_id
         self.address = self._derive_address(self._key)
 
@@ -105,6 +105,8 @@ class Signer:
                 raise SignerError(f"{name} must be a non-negative integer")
         if chain_id == 0 or gas_limit == 0:
             raise SignerError("chain_id and gas_limit must be positive")
+        if chain_id != self.chain_id:
+            raise SignerError("transaction chain_id does not match signer chain_id")
         if priority_fee > max_fee:
             raise SignerError("priority_fee cannot exceed max_fee")
 
@@ -119,8 +121,8 @@ class Signer:
             raise SignerError("to must be a 20-byte address and data must be even-length hex") from exc
 
         access_list = tx.get("access_list", [])
-        if not isinstance(access_list, (list, tuple)):
-            raise SignerError("access_list must be a list")
+        if not isinstance(access_list, (list, tuple)) or len(access_list) != 0:
+            raise SignerError("non-empty access lists are not supported by this signer")
 
         unsigned_fields = [
             chain_id,
