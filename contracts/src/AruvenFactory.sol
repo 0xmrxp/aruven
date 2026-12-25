@@ -23,9 +23,9 @@ interface IAruvenFeeHookRegistration {
 ///
 /// @dev The factory deploys an immutable revenue-split router for every
 ///      third-party vault. The deployment's AruvenFeeHook MUST use that router
-///      as its immutable fee recipient. The hook address is deployed separately
-///      because Uniswap v4 hook addresses require permission-bit mining. Until
-///      that hook is wired to the router, the fee share is not active.
+///      as its immutable fee recipient. The official CREATE2 deployer mines
+///      and deploys the AFTER_SWAP hook; the factory recomputes its expected
+///      address and verifies the router/governance wiring before activation.
 ///
 ///      For the flagship launch `feeShareBps = 0` (the flagship vault IS the
 ///      treasury). For third-party launches the factory enforces a minimum
