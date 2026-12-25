@@ -9,22 +9,6 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
-/// @title AruvenVault
-/// @notice Non-custodial treasury for the ARUVEN ecosystem. Receives protocol
-///         fees from the AruvenHook, hosts the agent's trading capital, and
-///         exposes full on-chain accounting (holdings, NAV inputs, fee inflow,
-///         trade history). Withdrawals are executed only via the timelock.
-///
-/// @dev Role model (roles are granted by the deploying governance):
-///      - AGENT_ROLE: may call `executeSwap`, bounded by hard risk limits.
-///        This is the ONLY privileged write path an external agent ever has.
-///      - BURNER_ROLE: may burn the vault's $ARUVEN balance (deflation leg).
-///      - GOVERNANCE (timelock): the vault's admin role holder; the only path
-///        that can change parameters or rescue non-strategy assets.
-///
-///      Risk limits are enforced IN CONTRACT, not in agent code: even a fully
-///      compromised agent cannot drain the treasury — worst case it trades
-///      badly within the per-trade and daily-loss caps.
 /// @notice Chainlink-compatible USD price feed.
 interface IAruvenPriceFeed {
     function decimals() external view returns (uint8);
@@ -81,6 +65,23 @@ interface IAruvenVault {
     error InvalidRiskParams();
     error ManualLossReportingDisabled();
 }
+
+/// @title AruvenVault
+/// @notice Non-custodial treasury for the ARUVEN ecosystem. Receives protocol
+///         fees from the AruvenHook, hosts the agent's trading capital, and
+///         exposes full on-chain accounting (holdings, NAV inputs, fee inflow,
+///         trade history). Withdrawals are executed only via the timelock.
+///
+/// @dev Role model (roles are granted by the deploying governance):
+///      - AGENT_ROLE: may call `executeSwap`, bounded by hard risk limits.
+///        This is the ONLY privileged write path an external agent ever has.
+///      - BURNER_ROLE: may burn the vault's $ARUVEN balance (deflation leg).
+///      - GOVERNANCE (timelock): the vault's admin role holder; the only path
+///        that can change parameters or rescue non-strategy assets.
+///
+///      Risk limits are enforced IN CONTRACT, not in agent code: even a fully
+///      compromised agent cannot drain the treasury — worst case it trades
+///      badly within the per-trade and daily-loss caps.
 
 contract AruvenVault is IAruvenVault, ReentrancyGuard {
     using SafeERC20 for IERC20;
