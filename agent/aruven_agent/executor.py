@@ -15,7 +15,7 @@ from .screen import ChainClient
 from .types import Execution, Proposal
 
 # AruvenVault.executeSwap(address,address,uint256,uint256,address,bytes,bytes32)
-EXECUTE_SWAP_SIG = "executeSwap(address,uint256,uint256,address,bytes,bytes32)"
+EXECUTE_SWAP_SIG = "executeSwap(address,address,uint256,uint256,address,bytes,bytes32)"
 
 
 def _selector(sig: str) -> str:
@@ -38,38 +38,76 @@ class Executor:
                 return t.address
         raise ValueError(f"unknown token: {name}")
 
-    def _pad_addr(self, a: str) -> str:
-        return "00" * 12 + a[2:].lower()
+    def _pad_addr(self, address: str) -> str:
+        if not isinstance(address, str) or not address.startswith("0x") or len(address) != 42:
+            raise ValueError(f"invalid EVM address: {address!r}")
+        try:
+            int(address[2:], 16)
+        except ValueError as exc:
+            raise ValueError(f"invalid EVM address: {address!r}") from exc
+        return "00" * 12 + address[2:].lower()
 
-    def _build_calldata(self, prop: Proposal) -> str:
+    @staticmethod
+    def _word(value: int) -> str:
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value < 2**256:
+            raise ValueError("ABI uint256 value out of range")
+        return f"{value:064x}"
+
+    def _build_calldata(self, prop: Proposal, reason_hash: str) -> str:
         router = self._router()
-        # routerData: call MockRouter-like swap(tokenIn,tokenOut,amountIn,amountOut,vault)
+        token_in = self._addr(prop.token_in)
+        token_out = self._addr(prop.token_out)
+
         router_sig = "swap(address,address,uint256,uint256,address)"
-        router_data = "0x" + _selector(router_sig) \
-            + self._pad_addr(self._addr(prop.token_in)) \
-            + self._pad_addr(self._addr(prop.token_out)) \
-            + f"{prop.amount_in:064x}" \
-            + f"{prop.expected_out:064x}" \
+        router_data = (
+            "0x" + _selector(router_sig)
+            + self._pad_addr(token_in)
+            + self._pad_addr(token_out)
+            + self._word(prop.amount_in)
+            + self._word(prop.expected_out)
             + self._pad_addr(self.cfg.vault_address)
-        reason_hash = "00" * 32  # placeholder: journal entry hash injected by caller
-        return "0x" + _selector(EXECUTE_SWAP_SIG) \
-            + self._pad_addr(self._addr(prop.token_in)) \
-            + self._pad_addr(self._addr(prop.token_out)) \
-            + f"{prop.amount_in:064x}" \
-            + f"{self._min_out(prop):064x}" \
-            + self._pad_addr(router) \
-            + self._dynamic_bytes(router_data) \
-            + reason_hash
+        )
+
+        reason = reason_hash.removeprefix("0x") if isinstance(reason_hash, str) else ""
+        if len(reason) != 64:
+            raise ValueError("reason_hash must be exactly 32 bytes")
+        try:
+            bytes.fromhex(reason)
+        except ValueError as exc:
+            raise ValueError("reason_hash must be hexadecimal") from exc
+
+        # ABI head has seven 32-byte slots; bytes offset points to the tail.
+        head = (
+            self._pad_addr(token_in)
+            + self._pad_addr(token_out)
+            + self._word(prop.amount_in)
+            + self._word(self._min_out(prop))
+            + self._pad_addr(router)
+            + self._word(7 * 32)
+            + reason.lower()
+        )
+        return "0x" + _selector(EXECUTE_SWAP_SIG) + head + self._dynamic_bytes(router_data)
 
     def _dynamic_bytes(self, data_hex: str) -> str:
+        if not isinstance(data_hex, str) or not data_hex.startswith("0x"):
+            raise ValueError("dynamic ABI data must be 0x-prefixed hex")
         payload = data_hex[2:]
-        n = (len(payload) + 1) // 2
-        padded = payload.ljust(n * 2, "0")
-        return f"{n:064x}" + padded
+        if len(payload) % 2:
+            raise ValueError("dynamic ABI data must have an even number of hex digits")
+        try:
+            bytes.fromhex(payload)
+        except ValueError as exc:
+            raise ValueError("dynamic ABI data must be hexadecimal") from exc
+        length = len(payload) // 2
+        padded = payload.ljust(((length + 31) // 32) * 64, "0")
+        return self._word(length) + padded
 
     def _min_out(self, prop: Proposal) -> int:
-        slip = 10_000 - prop.slippage_bps
-        return prop.expected_out * slip // 10_000
+        if not 0 <= prop.slippage_bps < 10_000:
+            raise ValueError("slippage_bps must be between 0 and 9999")
+        if prop.expected_out <= 0:
+            raise ValueError("expected_out must be positive")
+        return prop.expected_out * (10_000 - prop.slippage_bps) // 10_000
 
     def _router(self) -> str:
         # Router address comes from config env or strategy section (Phase 3 wiring)
@@ -87,7 +125,7 @@ class Executor:
                 gas_used=0,
                 success=True,
             )
-        calldata = self._build_calldata(prop).replace("00" * 32, reason_hash[2:].rjust(64, "0"), 1)
+        calldata = self._build_calldata(prop, reason_hash)
         # NOTE: real signing (RLP + EIP-1559) is wired in Phase 3 with the
         # backend's tx signer; the sandboxed agent never ships raw keys.
         raise NotImplementedError("live signing lands with the backend signer (Phase 3)")

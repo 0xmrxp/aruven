@@ -21,6 +21,10 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///      INPUT token via `poolManager.take()`, then transfers it to the vault.
 ///      The fee therefore leaves the pool's reserves directly to the treasury
 ///      and every routing is an auditable `FeeTaken` event + ERC-20 transfer.
+interface IAruvenNativeFeeReceiver {
+    function onNativeFeeReceived() external payable;
+}
+
 abstract contract AruvenHook is IHooks {
     using SafeERC20 for IERC20;
     /// @notice The Uniswap v4 PoolManager this hook is registered with.
@@ -36,7 +40,7 @@ abstract contract AruvenHook is IHooks {
 
     /// @notice Emitted for every fee routed to the vault.
     /// @param poolId  keccak256 of the PoolKey
-    /// @param token   token the fee was taken in (address(0) for native ETH, which is swept by ops)
+    /// @param token   token the fee was taken in (address(0) for native ETH)
     /// @param amount  fee amount
     /// @param isBuy   true when the swap was a buy of the pool's token0 -> token1 direction flag
     event FeeTaken(bytes32 indexed poolId, address indexed token, uint256 amount, bool isBuy);
@@ -50,7 +54,16 @@ abstract contract AruvenHook is IHooks {
         if (address(manager) == address(0) || vault_ == address(0)) revert ZeroAddress__Hook();
         poolManager = manager;
         vault = vault_;
+
+        // Uniswap v4 dispatches hooks from the low 14 address bits. This hook
+        // enables only AFTER_SWAP, so deployments at any other address must fail.
+        Hooks.Permissions memory permissions;
+        permissions.afterSwap = true;
+        Hooks.validateHookPermissions(IHooks(address(this)), permissions);
     }
+
+    /// @dev Receives native currency from PoolManager.take before forwarding it.
+    receive() external payable {}
 
     /// @notice Hook permissions: only afterSwap (see Hooks.Permissions).
     function getHookPermissions() public pure virtual returns (Hooks.Permissions memory) {
@@ -80,9 +93,8 @@ abstract contract AruvenHook is IHooks {
         uint256 fee = (amountIn * feeBps) / 10_000;
         if (fee > 0) {
             if (currencyIn.isAddressZero()) {
-                // Native ETH fees are not `take`-able to an EOA treasury the same
-                // way; they accumulate in the manager and are swept by ops via
-                // the vault. Emit for accounting either way.
+                poolManager.take(currencyIn, address(this), fee);
+                IAruvenNativeFeeReceiver(vault).onNativeFeeReceived{value: fee}();
                 emit FeeTaken(poolId, address(0), fee, !params.zeroForOne);
             } else {
                 poolManager.take(currencyIn, address(this), fee);

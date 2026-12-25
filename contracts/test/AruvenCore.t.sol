@@ -6,6 +6,8 @@ import {AruvenToken} from "../src/AruvenToken.sol";
 import {AruvenVault} from "../src/AruvenVault.sol";
 import {IAruvenVault} from "../src/AruvenVault.sol";
 import {AruvenFactory} from "../src/AruvenFactory.sol";
+import {AruvenRevenueShareRouter} from "../src/AruvenRevenueShareRouter.sol";
+import {AruvenFeeHookDeployer} from "../src/AruvenFeeHookDeployer.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {AruvenGovernor} from "../src/AruvenGovernor.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
@@ -16,6 +18,18 @@ contract MockStable is ERC20 {
     constructor() ERC20("Mock USDG", "mUSDG") {}
     function mint(address to, uint256 a) external {
         _mint(to, a);
+    }
+}
+
+contract MockPriceFeed {
+    uint8 public immutable decimals;
+    int256 public answer;
+    uint256 public updatedAt;
+    constructor(uint8 decimals_, int256 answer_) { decimals = decimals_; answer = answer_; updatedAt = block.timestamp; }
+    function setAnswer(int256 answer_) external { answer = answer_; updatedAt = block.timestamp; }
+    function setUpdatedAt(uint256 updatedAt_) external { updatedAt = updatedAt_; }
+    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80) {
+        return (1, answer, updatedAt, updatedAt, 1);
     }
 }
 
@@ -32,7 +46,10 @@ contract AruvenCoreTest is Test {
     AruvenVault vault;
     TimelockController timelock;
     AruvenGovernor governor;
+    AruvenFeeHookDeployer hookDeployer;
     MockStable usdg;
+    MockPriceFeed usdgFeed;
+    MockPriceFeed aruvenFeed;
     VaultHarness router;
 
     address deployer = makeAddr("deployer");
@@ -56,8 +73,13 @@ contract AruvenCoreTest is Test {
         vm.prank(deployer);
         governor = new AruvenGovernor(IVotes(address(token)), timelock);
         usdg = new MockStable();
+        usdgFeed = new MockPriceFeed(8, 1e8);
+        aruvenFeed = new MockPriceFeed(8, 1e8);
         router = new VaultHarness();
+        hookDeployer = new AruvenFeeHookDeployer();
         vm.warp(1_000_000); // ensure block.timestamp >> lastTradeAt(0) + minInterval
+        usdgFeed.setUpdatedAt(block.timestamp);
+        aruvenFeed.setUpdatedAt(block.timestamp);
 
         // timelock grants roles
         vm.startPrank(deployer);
@@ -143,6 +165,12 @@ contract AruvenCoreTest is Test {
         vault.setStrategyToken(address(usdg), true);
         vm.prank(address(timelock));
         vault.setStrategyToken(address(token), true);
+        vm.startPrank(address(timelock));
+        vault.setPriceFeed(address(usdg), address(usdgFeed), 1 days);
+        vault.setPriceFeed(address(token), address(aruvenFeed), 1 days);
+        vault.setRouter(address(router), true);
+        vault.rollEpoch(bytes32("security-test"));
+        vm.stopPrank();
     }
 
     function test_SwapHappyPath() public {
@@ -236,15 +264,52 @@ contract AruvenCoreTest is Test {
 
     // ---------- vault: epoch / loss ----------
 
-    function test_ChargeLossCap() public {
-        vm.prank(address(timelock));
-        vault.rollEpoch(bytes32("head"), 100_000e18); // anchor NAV
-        vm.startPrank(agent);
-        vault.chargeLoss(1_000e18); // 1% — fine
-        vault.chargeLoss(1_000e18); // total 2% = exactly cap → still fine
+    function test_AgentCannotSelfReportLossAsRiskControl() public {
+        _seedVault(100_000e18, 0);
+        vm.prank(agent);
+        vm.expectRevert(IAruvenVault.ManualLossReportingDisabled.selector);
+        vault.chargeLoss(1e18);
+    }
+
+    function test_DailyLossCapIsEnforcedFromOracleValuedNav() public {
+        _seedVault(100_000e18, 1_000_000e18);
+        bytes memory data = abi.encodeCall(
+            VaultHarness.swap,
+            (address(usdg), address(token), 5_000e18, 0, address(vault))
+        );
+        vm.prank(agent);
         vm.expectRevert(IAruvenVault.DailyLossCapHit.selector);
-        vault.chargeLoss(1); // one more wei breaches
-        vm.stopPrank();
+        vault.executeSwap(address(usdg), address(token), 5_000e18, 0, address(router), data, bytes32("loss"));
+    }
+
+    function test_DailyLossCapAllowsExactBoundary() public {
+        _seedVault(100_000e18, 1_000_000e18);
+        bytes memory data = abi.encodeCall(
+            VaultHarness.swap,
+            (address(usdg), address(token), 5_000e18, 3_000e18, address(vault))
+        );
+        vm.prank(agent);
+        vault.executeSwap(address(usdg), address(token), 5_000e18, 3_000e18, address(router), data, bytes32("boundary"));
+        assertEq(vault.epochLossUnits(), 2_000e18);
+    }
+
+    function test_StaleOraclePriceBlocksNavAndTrading() public {
+        _seedVault(100_000e18, 1_000_000e18);
+        usdgFeed.setUpdatedAt(block.timestamp - 2 days);
+        vm.expectRevert(IAruvenVault.StalePrice.selector);
+        vault.currentNav();
+    }
+
+    function test_UnapprovedRouterIsRejected() public {
+        _seedVault(100_000e18, 1_000_000e18);
+        VaultHarness rogueRouter = new VaultHarness();
+        bytes memory data = abi.encodeCall(
+            VaultHarness.swap,
+            (address(usdg), address(token), 5_000e18, 1, address(vault))
+        );
+        vm.prank(agent);
+        vm.expectRevert(IAruvenVault.RouterNotApproved.selector);
+        vault.executeSwap(address(usdg), address(token), 5_000e18, 1, address(rogueRouter), data, bytes32("router"));
     }
 
     // ---------- vault: params ----------
@@ -260,7 +325,7 @@ contract AruvenCoreTest is Test {
 
     function test_TradeCapCannotExceed100Pct() public {
         vm.prank(address(timelock));
-        vm.expectRevert(IAruvenVault.BadAmount.selector);
+        vm.expectRevert(IAruvenVault.InvalidRiskParams.selector);
         vault.setRiskParams(10_001, 100, 60);
     }
 
@@ -338,7 +403,7 @@ contract AruvenCoreTest is Test {
     // ---------- factory ----------
 
     function test_FactoryDeployAndEvent() public {
-        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000); // 10%
+        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000, address(hookDeployer)); // 10%
         vm.prank(alice);
         (address t, address v) = factory.launch(
             address(timelock), alice, 100_000e18, 1_500, MAX_TRADE_BPS, DAILY_LOSS_BPS, MIN_INTERVAL, bytes32("meta")
@@ -349,24 +414,83 @@ contract AruvenCoreTest is Test {
         assertEq(AruvenVault(v).admin(), address(timelock));
     }
 
+
+    function test_FactoryRegistersOfficialCreate2HookWiredToRevenueRouter() public {
+        AruvenFactory factory = new AruvenFactory(
+            address(timelock), address(vault), 1_000, address(hookDeployer)
+        );
+        vm.prank(alice);
+        (, address localVault) = factory.launch(
+            address(timelock), alice, 100_000e18, 1_500, MAX_TRADE_BPS, DAILY_LOSS_BPS, MIN_INTERVAL, bytes32("meta")
+        );
+
+        address routerAddress = factory.revenueRouterForVault(localVault);
+        address manager = address(0x1234);
+        bytes32 codeHash = hookDeployer.initCodeHash(manager, routerAddress, address(timelock));
+        bytes32 salt;
+        for (uint256 i; ; ++i) {
+            salt = bytes32(i);
+            address predicted = address(
+                uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(hookDeployer), salt, codeHash))))
+            );
+            if ((uint160(predicted) & 0x3fff) == 0x40) break;
+        }
+
+        address hook = hookDeployer.deploy(manager, routerAddress, address(timelock), salt);
+        assertEq((uint160(hook) & 0x3fff), 0x40);
+        vm.prank(alice);
+        factory.registerFeeHook(localVault, manager, salt, hook);
+
+        assertEq(factory.feeHookForVault(localVault), hook);
+        assertTrue(factory.isRevenueShareActive(localVault));
+    }
+
+    function test_FactoryRevenueRouterSplitsFees() public {
+        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000, address(hookDeployer));
+        vm.prank(alice);
+        (, address localVault) = factory.launch(
+            address(timelock), alice, 100_000e18, 1_500, MAX_TRADE_BPS, DAILY_LOSS_BPS, MIN_INTERVAL, bytes32("meta")
+        );
+
+        address routerAddress = factory.revenueRouterForVault(localVault);
+        assertTrue(routerAddress != address(0));
+        AruvenRevenueShareRouter revenueRouter = AruvenRevenueShareRouter(routerAddress);
+        assertEq(revenueRouter.feeShareBps(), 1_500);
+        assertEq(address(revenueRouter.localVault()), localVault);
+        assertEq(address(revenueRouter.flagshipVault()), address(vault));
+
+        usdg.mint(routerAddress, 100e18);
+        revenueRouter.distribute(address(usdg), 100e18);
+
+        assertEq(usdg.balanceOf(localVault), 85e18);
+        assertEq(usdg.balanceOf(address(vault)), 15e18);
+        assertEq(usdg.balanceOf(routerAddress), 0);
+
+        vm.deal(routerAddress, 100 ether);
+        revenueRouter.distributeNative(100 ether);
+        assertEq(localVault.balance, 85 ether);
+        assertEq(address(vault).balance, 15 ether);
+        assertEq(routerAddress.balance, 0);
+    }
+
     event Launch(address indexed token, address indexed vault, address indexed creator, uint256 feeShareBps, bytes32 metaHash);
 
     function test_FactoryEnforcesMinShare() public {
-        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000);
+        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000, address(hookDeployer));
         vm.prank(alice);
         vm.expectRevert(AruvenFactory.ShareTooLow.selector);
         factory.launch(address(timelock), alice, 100e18, 999, 500, 200, 3600, bytes32("meta"));
     }
 
     function test_FactoryCapsShare() public {
-        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000);
+        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000, address(hookDeployer));
         vm.prank(alice);
         vm.expectRevert(AruvenFactory.ShareTooHigh.selector);
         factory.launch(address(timelock), alice, 100e18, 2_001, 500, 200, 3600, bytes32("meta"));
     }
 
     function test_FactoryMaxShareSanity() public {
-        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 2_000);
+        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 2_000, address(hookDeployer));
         assertEq(factory.MAX_SHARE_BPS(), 2_000);
         assertEq(factory.minShareBps(), 2_000);
     }

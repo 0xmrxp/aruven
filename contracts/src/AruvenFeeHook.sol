@@ -11,9 +11,9 @@ import {AruvenHook} from "./AruvenHook.sol";
 ///         the vault (`burnVaultTokens`), not in the hook — so every deflation
 ///         event is an ERC-20 Burn event from the vault, trivially auditable.
 ///
-///         The "revenue share for ARUVEN deployments made by third parties via
-///         the factory" is enforced by the AruvenFactory's bytecode, not by
-///         this contract's parameters (see ARCHITECTURE.md 7a).
+///         For third-party deployments, pass the factory-created
+///         AruvenRevenueShareRouter as vault_. The router then splits each
+///         distributed fee between the local vault and flagship treasury.
 contract AruvenFeeHook is AruvenHook {
     /// @notice Governance timelock: the only address allowed to set pool fees.
     address public immutable hookGovernance;

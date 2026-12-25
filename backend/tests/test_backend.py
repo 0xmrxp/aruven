@@ -13,7 +13,7 @@ from aruven_backend.config import BackendConfig
 from aruven_backend.indexer import Indexer, Rpc, TOPICS
 from aruven_backend.api import create_app
 from aruven_backend import secp256k1
-from aruven_backend.signer import Signer, rlp_encode, keccak256
+from aruven_backend.signer import Signer, SignerError, rlp_encode, keccak256
 
 VAULT = "0x" + "aa" * 20
 TOKEN = "0x" + "bb" * 20
@@ -71,6 +71,43 @@ class MockChainHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+
+
+def rlp_decode(data: bytes):
+    def parse(offset):
+        prefix = data[offset]
+        if prefix <= 0x7f:
+            return data[offset:offset + 1], offset + 1
+        if prefix <= 0xb7:
+            length = prefix - 0x80
+            start = offset + 1
+            return data[start:start + length], start + length
+        if prefix <= 0xbf:
+            length_of_length = prefix - 0xb7
+            start = offset + 1
+            length = int.from_bytes(data[start:start + length_of_length], "big")
+            start += length_of_length
+            return data[start:start + length], start + length
+        if prefix <= 0xf7:
+            length = prefix - 0xc0
+            start, end = offset + 1, offset + 1 + length
+        else:
+            length_of_length = prefix - 0xf7
+            start = offset + 1
+            length = int.from_bytes(data[start:start + length_of_length], "big")
+            start += length_of_length
+            end = start + length
+        values = []
+        while start < end:
+            value, start = parse(start)
+            values.append(value)
+        return values, end
+
+    decoded, end = parse(0)
+    if end != len(data):
+        raise ValueError("trailing RLP bytes")
+    return decoded
 
 
 class TestIndexer(unittest.TestCase):
@@ -207,14 +244,60 @@ class TestSigner(unittest.TestCase):
         h = keccak256(pub)
         self.assertEqual(s.address, "0x" + h[-20:].hex())
 
-    def test_sign_tx_type2(self):
-        s = Signer(self.PRIV, 46630)
-        raw = s.sign_tx({
-            "nonce": 0, "to": VAULT, "value": 0,
+    def test_sign_tx_type2_has_canonical_field_order_and_valid_signature(self):
+        signer = Signer(self.PRIV, 46630)
+        raw = signer.sign_tx({
+            "nonce": 7, "to": VAULT, "value": 9,
             "data": "0x1234", "priority_fee": 10**9, "max_fee": 10**10, "gas_limit": 21000,
         })
-        self.assertTrue(raw.startswith("0x02"))
-        self.assertGreater(len(raw), 100)
+        encoded = bytes.fromhex(raw[2:])
+        self.assertEqual(encoded[0], 0x02)
+        fields = rlp_decode(encoded[1:])
+        self.assertEqual(len(fields), 12)
+
+        as_int = lambda value: int.from_bytes(value, "big") if value else 0
+        self.assertEqual(as_int(fields[0]), 46630)  # chainId precedes nonce
+        self.assertEqual(as_int(fields[1]), 7)
+        self.assertEqual(as_int(fields[2]), 10**9)
+        self.assertEqual(as_int(fields[3]), 10**10)
+        self.assertEqual(as_int(fields[4]), 21000)
+        self.assertEqual(fields[5], bytes.fromhex(VAULT[2:]))
+        self.assertEqual(as_int(fields[6]), 9)
+        self.assertEqual(fields[7], bytes.fromhex("1234"))
+        self.assertEqual(fields[8], [])  # accessList
+        y_parity, r, sig_s = map(as_int, fields[9:12])
+        self.assertIn(y_parity, (0, 1))
+        self.assertTrue(0 < r < secp256k1.N)
+        self.assertTrue(0 < sig_s <= secp256k1.N // 2)
+
+        unsigned = fields[:9]
+        signing_hash = keccak256(b"\x02" + rlp_encode(unsigned))
+        z = int.from_bytes(signing_hash, "big")
+        w = pow(sig_s, -1, secp256k1.N)
+        pub = secp256k1.privkey_to_pubkey(bytes.fromhex(self.PRIV))
+        q = (int.from_bytes(pub[:32], "big"), int.from_bytes(pub[32:], "big"))
+        p1 = secp256k1._point_mul((z * w) % secp256k1.N, secp256k1.G)
+        p2 = secp256k1._point_mul((r * w) % secp256k1.N, q)
+        point = secp256k1._point_add(p1, p2)
+        self.assertIsNotNone(point)
+        self.assertEqual(point[0] % secp256k1.N, r)
+
+    def test_sign_tx_rejects_invalid_fee_and_address(self):
+        signer = Signer(self.PRIV, 46630)
+        base = {
+            "nonce": 0, "to": VAULT, "value": 0,
+            "data": "0x", "priority_fee": 10, "max_fee": 9, "gas_limit": 21000,
+        }
+        with self.assertRaises(SignerError):
+            signer.sign_tx(base)
+        base["max_fee"] = 10
+        base["to"] = "0x1234"
+        with self.assertRaises(SignerError):
+            signer.sign_tx(base)
+        base["to"] = VAULT
+        base["chain_id"] = 1
+        with self.assertRaises(SignerError):
+            signer.sign_tx(base)
 
     def test_rlp_known(self):
         # RLP("dog") = 0x83646f67 (textbook vector)
