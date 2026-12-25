@@ -82,6 +82,7 @@ contract AruvenCoreTest is Test {
         vm.warp(1_000_000); // ensure block.timestamp >> lastTradeAt(0) + minInterval
         usdgFeed.setUpdatedAt(block.timestamp);
         aruvenFeed.setUpdatedAt(block.timestamp);
+        nativeEthFeed.setUpdatedAt(block.timestamp);
 
         // timelock grants roles
         vm.startPrank(deployer);
