@@ -2,6 +2,8 @@
 pragma solidity ^0.8.26;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IERC20Burnable} from "./IERC20Burnable.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
@@ -48,6 +50,9 @@ interface IAruvenVault {
 
     /// @notice Strategy token list updated by governance.
     event StrategyTokenUpdated(address indexed token, bool allowed);
+    event RouterUpdated(address indexed router, bool allowed);
+    event PriceFeedUpdated(address indexed token, address indexed feed, uint32 maxAge);
+    event EpochNavUpdated(uint256 indexed epoch, uint256 nav, uint256 loss);
 
     // ---- errors ----
     error NotAgent();
@@ -62,6 +67,12 @@ interface IAruvenVault {
     error WrongToken();
     error BadRouterCall();
     error TooLittleOut();
+    error RouterNotApproved();
+    error RiskNotInitialized();
+    error PriceFeedMissing();
+    error InvalidPrice();
+    error StalePrice();
+    error InvalidRiskParams();
 }
 
 contract AruvenVault is IAruvenVault, ReentrancyGuard {
@@ -91,10 +102,21 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
     uint256 public epoch;
 
     // ---- state ----
-    /// @notice The ARUVEN token (for burns and NAV accounting).
+    /// @notice Chainlink-compatible USD price feed.
+interface IAruvenPriceFeed {
+    function decimals() external view returns (uint8);
+    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80);
+}
+
+/// @notice The ARUVEN token (for burns and NAV accounting).
     IERC20Burnable public immutable aruven;
     /// @notice Tokens the agent may trade (whitelist).
     mapping(address => bool) public strategyToken;
+    address[] private _strategyTokens;
+    mapping(address => bool) private _strategyTokenTracked;
+    mapping(address => bool) public approvedRouter;
+    mapping(address => address) public priceFeed;
+    mapping(address => uint32) public maxPriceAge;
     /// @notice Timestamp of the last agent trade.
     uint64 public lastTradeAt;
 
@@ -107,6 +129,7 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
         if (admin_ == address(0) || aruven_ == address(0)) revert ZeroAddress();
         admin = admin_;
         aruven = IERC20Burnable(aruven_);
+        if (maxTradeBps_ > 10_000 || dailyLossBps_ > 10_000) revert InvalidRiskParams();
         maxTradeBps = maxTradeBps_;
         dailyLossBps = dailyLossBps_;
         minInterval = minInterval_;
@@ -150,28 +173,42 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
         bytes32 reasonHash
     ) external nonReentrant onlyAgent {
         if (router == address(0)) revert ZeroAddress();
+        if (!approvedRouter[router]) revert RouterNotApproved();
         if (!strategyToken[tokenIn] || !strategyToken[tokenOut]) revert TokenNotAllowed();
         if (tokenIn == tokenOut) revert WrongToken();
         if (amountIn == 0) revert BadAmount();
         if (block.timestamp < lastTradeAt + minInterval) revert CooldownActive();
 
+        if (epochAnchorNav == 0) revert RiskNotInitialized();
         uint256 bal = IERC20(tokenIn).balanceOf(address(this));
-        if (amountIn > (bal * maxTradeBps) / 10_000) revert TradeTooLarge();
+        if (amountIn > Math.mulDiv(bal, maxTradeBps, 10_000)) revert TradeTooLarge();
 
         // effects first (checks-effects-interactions): set cooldown before the external call
         lastTradeAt = uint64(block.timestamp);
 
+        uint256 beforeIn = IERC20(tokenIn).balanceOf(address(this));
         uint256 beforeOut = IERC20(tokenOut).balanceOf(address(this));
-        IERC20(tokenIn).safeIncreaseAllowance(router, amountIn);
+        IERC20(tokenIn).forceApprove(router, amountIn);
         // solhint-disable-next-line avoid-low-level-calls
         (bool ok, ) = router.call(routerData);
         if (!ok) revert BadRouterCall();
         uint256 amountOut = IERC20(tokenOut).balanceOf(address(this)) - beforeOut;
+        uint256 afterIn = IERC20(tokenIn).balanceOf(address(this));
+        if (afterIn > beforeIn) revert BadRouterCall();
+        uint256 amountSpent = beforeIn - afterIn;
+        if (amountSpent == 0 || amountSpent > amountIn) revert BadRouterCall();
         if (amountOut < amountOutMin) revert TooLittleOut();
         IERC20(tokenIn).forceApprove(router, 0);
 
-        // Note: event after external call is safe here — nonReentrant guards reordering.
-        emit TradeExecuted(tokenIn, tokenOut, amountIn, amountOut, reasonHash);
+        // Enforce loss from on-chain balances and governance-configured feeds.
+        // Agent-supplied loss reports are not trusted as the risk control.
+        uint256 currentNav = _currentNav();
+        uint256 actualLoss = currentNav < epochAnchorNav ? epochAnchorNav - currentNav : 0;
+        uint256 lossCap = Math.mulDiv(epochAnchorNav, dailyLossBps, 10_000);
+        if (actualLoss > lossCap) revert DailyLossCapHit();
+        epochLossUnits = actualLoss;
+        emit EpochNavUpdated(epoch, currentNav, actualLoss);
+        emit TradeExecuted(tokenIn, tokenOut, amountSpent, amountOut, reasonHash);
     }
 
 
@@ -187,19 +224,44 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
     /// @notice Roll the epoch: record journal head hash + anchor NAV. Admin only
     ///         (called by an ops script through the timelock's executor or a
     ///         designated keeper).
-    function rollEpoch(bytes32 journalHead, uint256 stableNav) external onlyAdmin {
+    function rollEpoch(bytes32 journalHead) external onlyAdmin {
+        uint256 nav = _currentNav();
+        if (nav == 0) revert InvalidPrice();
         epoch += 1;
-        epochAnchorNav = stableNav;
+        epochAnchorNav = nav;
         epochLossUnits = 0;
         emit EpochCheckpoint(epoch, journalHead);
+        emit EpochNavUpdated(epoch, nav, 0);
     }
 
-    /// @notice Charge a realized loss (in stable units) against the daily cap.
-    ///         Called by the agent only when a trade's mark-out is negative.
-    function chargeLoss(uint256 lossUnits) external onlyAgent {
-        epochLossUnits += lossUnits;
-        uint256 cap = (epochAnchorNav * dailyLossBps) / 10_000;
-        if (epochLossUnits > cap) revert DailyLossCapHit();
+    /// @notice Agent-reported loss accounting is no longer authoritative.
+    ///         Loss is derived from on-chain balances and trusted feeds in
+    ///         executeSwap, so a compromised agent cannot skip the check.
+    function chargeLoss(uint256) external pure {
+        revert RiskNotInitialized();
+    }
+
+    function _currentNav() internal view returns (uint256 nav) {
+        for (uint256 i; i < _strategyTokens.length; ++i) {
+            address token = _strategyTokens[i];
+            if (strategyToken[token]) nav += _tokenValue(token);
+        }
+    }
+
+    function _tokenValue(address token) internal view returns (uint256) {
+        address feed = priceFeed[token];
+        uint32 ageLimit = maxPriceAge[token];
+        if (feed == address(0) || ageLimit == 0) revert PriceFeedMissing();
+        IAruvenPriceFeed oracle = IAruvenPriceFeed(feed);
+        uint8 feedDecimals = oracle.decimals();
+        uint8 tokenDecimals = IERC20Metadata(token).decimals();
+        if (feedDecimals > 36 || tokenDecimals > 36) revert InvalidPrice();
+        (uint80 roundId, int256 answer,, uint256 updatedAt, uint80 answeredInRound) = oracle.latestRoundData();
+        if (answer <= 0 || updatedAt == 0 || answeredInRound < roundId || updatedAt > block.timestamp) revert InvalidPrice();
+        if (block.timestamp - updatedAt > ageLimit) revert StalePrice();
+        uint256 scale = 10 ** (uint256(feedDecimals) + uint256(tokenDecimals));
+        uint256 balance = IERC20(token).balanceOf(address(this));
+        return Math.mulDiv(balance, uint256(answer) * 1e18, scale);
     }
 
     // ---- accounting views ----
@@ -210,7 +272,7 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
 
     // ---- governance parameter updates ----
     function setRiskParams(uint256 maxTradeBps_, uint256 dailyLossBps_, uint256 minInterval_) external onlyAdmin {
-        if (maxTradeBps_ > 10_000) revert BadAmount();
+        if (maxTradeBps_ > 10_000 || dailyLossBps_ > 10_000) revert InvalidRiskParams();
         maxTradeBps = maxTradeBps_;
         dailyLossBps = dailyLossBps_;
         minInterval = minInterval_;
@@ -220,7 +282,29 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
     function setStrategyToken(address token, bool allowed) external onlyAdmin {
         if (token == address(0)) revert ZeroAddress();
         strategyToken[token] = allowed;
+        if (allowed && !_strategyTokenTracked[token]) {
+            _strategyTokenTracked[token] = true;
+            _strategyTokens.push(token);
+        }
         emit StrategyTokenUpdated(token, allowed);
+    }
+
+    function setRouter(address router, bool allowed) external onlyAdmin {
+        if (router == address(0)) revert ZeroAddress();
+        approvedRouter[router] = allowed;
+        emit RouterUpdated(router, allowed);
+    }
+
+    function setPriceFeed(address token, address feed, uint32 maxAge) external onlyAdmin {
+        if (token == address(0) || feed == address(0) || maxAge == 0) revert ZeroAddress();
+        if (IAruvenPriceFeed(feed).decimals() > 36 || IERC20Metadata(token).decimals() > 36) revert InvalidPrice();
+        priceFeed[token] = feed;
+        maxPriceAge[token] = maxAge;
+        emit PriceFeedUpdated(token, feed, maxAge);
+    }
+
+    function currentNav() external view returns (uint256) {
+        return _currentNav();
     }
 
     /// @notice Governance rescue for non-strategy assets accidentally sent here.
