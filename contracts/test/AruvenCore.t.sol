@@ -92,6 +92,8 @@ contract AruvenCoreTest is Test {
         aruvenFeed = new MockPriceFeed(8, 1e8);
         router = new VaultHarness();
         vm.warp(1_000_000); // ensure block.timestamp >> lastTradeAt(0) + minInterval
+        usdgFeed.setUpdatedAt(block.timestamp);
+        aruvenFeed.setUpdatedAt(block.timestamp);
 
         // timelock grants roles
         vm.startPrank(deployer);
