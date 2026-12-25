@@ -277,6 +277,24 @@ contract AruvenCoreTest is Test {
         vault.executeSwap(address(usdg), address(token), 5_000e18, 0, address(router), data, bytes32("loss"));
     }
 
+    function test_DailyLossCapAllowsExactBoundary() public {
+        _seedVault(100_000e18, 1_000_000e18);
+        bytes memory data = abi.encodeCall(
+            VaultHarness.swap,
+            (address(usdg), address(token), 5_000e18, 3_000e18, address(vault))
+        );
+        vm.prank(agent);
+        vault.executeSwap(address(usdg), address(token), 5_000e18, 3_000e18, address(router), data, bytes32("boundary"));
+        assertEq(vault.epochLossUnits(), 2_000e18);
+    }
+
+    function test_StaleOraclePriceBlocksNavAndTrading() public {
+        _seedVault(100_000e18, 1_000_000e18);
+        usdgFeed.setUpdatedAt(block.timestamp - 2 days);
+        vm.expectRevert(IAruvenVault.StalePrice.selector);
+        vault.currentNav();
+    }
+
     function test_UnapprovedRouterIsRejected() public {
         _seedVault(100_000e18, 1_000_000e18);
         VaultHarness rogueRouter = new VaultHarness();
