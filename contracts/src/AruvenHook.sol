@@ -40,7 +40,7 @@ abstract contract AruvenHook is IHooks {
 
     /// @notice Emitted for every fee routed to the vault.
     /// @param poolId  keccak256 of the PoolKey
-    /// @param token   token the fee was taken in (address(0) for native ETH, which is swept by ops)
+    /// @param token   token the fee was taken in (address(0) for native ETH)
     /// @param amount  fee amount
     /// @param isBuy   true when the swap was a buy of the pool's token0 -> token1 direction flag
     event FeeTaken(bytes32 indexed poolId, address indexed token, uint256 amount, bool isBuy);
