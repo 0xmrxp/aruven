@@ -65,12 +65,12 @@ The autonomous trader pipeline, built for Robinhood Chain testnet (chainId 46630
 1. **Screen** — liquidity, volume, spread, volatility of the vault's tradable pairs.
 2. **Score** — strategy ranking from journal history + on-chain pool state.
 3. **Strategy** — mean-reversion / momentum on $ARUVEN pairs, delta-neutral USDG parking.
-4. **Risk gate** — hard limits enforced both in agent code AND in the vault contract (max position %, daily loss cap, drawdown halt).
+4. **Risk gate** — hard limits enforced both in agent code AND in the vault contract (max position %, epoch-anchored loss cap, drawdown halt).
 5. **LLM review** — final sanity check on each proposed trade (model call with structured output; the review is journaled).
 6. **Execute** — swap from vault via `executeSwap`, slippage-bounded.
 7. **Journal** — append every decision + tx hash to the public journal (signed, hash-chained; the head hash is checkpointed on-chain each epoch).
 
-**Security posture:** the agent wallet can only call `vault.executeSwap` through a governance-approved router and whitelisted tokens. The vault computes NAV from configured, fresh USD feeds after each swap and rejects trades that exceed the epoch loss budget. Oracle selection and router approval remain explicit governance trust assumptions.
+**Security posture:** the agent wallet can only call `vault.executeSwap` through a governance-approved router and whitelisted tokens. The vault computes NAV from configured, fresh USD feeds for ERC-20 and native ETH holdings after each swap and rejects trades that exceed the epoch loss budget. The loss budget is measured from `epochAnchorNav`; it is not a rolling 24-hour limit and changes only when governance rolls an epoch. Oracle selection and router approval remain explicit governance trust assumptions.
 
 ## 4. Backend
 
