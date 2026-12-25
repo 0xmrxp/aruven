@@ -9,13 +9,11 @@ import {AruvenRevenueShareRouter} from "./AruvenRevenueShareRouter.sol";
 /// @notice Deploys the ARUVEN stack (token + vault) for the flagship $ARUVEN
 ///         launch AND for third-party "agent-run token" deployments.
 ///
-/// @dev REVENUE ENFORCEMENT (ARCHITECTURE.md 7a): third-party deployments
-///      route a share of their protocol fees to the ARUVEN treasury. This is
-///      implemented by the factory computing `feeShareBps` into the deployed
-///      vault's construction path — the deployed bytecode carries the split,
-///      not a parameter the deployer can zero out. Deployers who hand-copy
-///      source get nothing indexed and no badge; the factory path is the
-///      on-ramp.
+/// @dev The factory deploys an immutable revenue-split router for every
+///      third-party vault. The deployment's AruvenFeeHook MUST use that router
+///      as its immutable fee recipient. The hook address is deployed separately
+///      because Uniswap v4 hook addresses require permission-bit mining. Until
+///      that hook is wired to the router, the fee share is not active.
 ///
 ///      For the flagship launch `feeShareBps = 0` (the flagship vault IS the
 ///      treasury). For third-party launches the factory enforces a minimum
