@@ -6,6 +6,7 @@ import {AruvenToken} from "../src/AruvenToken.sol";
 import {AruvenVault} from "../src/AruvenVault.sol";
 import {AruvenGovernor} from "../src/AruvenGovernor.sol";
 import {AruvenFactory} from "../src/AruvenFactory.sol";
+import {AruvenFeeHookDeployer} from "../src/AruvenFeeHookDeployer.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 
 /// @title DeployAruven
@@ -48,7 +49,8 @@ contract DeployAruven is Script {
         governor = new AruvenGovernor(token, timelock);
 
         // 5. Factory: third-party launches route >=10% to this vault
-        factory = new AruvenFactory(address(timelock), address(vault), FACTORY_MIN_SHARE_BPS);
+        AruvenFeeHookDeployer hookDeployer = new AruvenFeeHookDeployer();
+        factory = new AruvenFactory(address(timelock), address(vault), FACTORY_MIN_SHARE_BPS, address(hookDeployer));
 
         // 6. Hand timelock control to governance: governor as PROPOSER+CANCELLER,
         //    then drop the deployer's admin role (keep it for the bootstrap window).
@@ -64,5 +66,6 @@ contract DeployAruven is Script {
         console2.log("Vault:     ", address(vault));
         console2.log("Governor:  ", address(governor));
         console2.log("Factory:   ", address(factory));
+        console2.log("Hook deployer: ", address(hookDeployer));
     }
 }
