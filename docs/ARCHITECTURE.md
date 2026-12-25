@@ -111,7 +111,7 @@ Open-source code cannot force anyone to pay. Enforcement comes from WHERE the fe
 |---|---|---|
 | Agent/backend code | fee routing in Python | none — deletable in a fork. Never the primary path. |
 | Hand-deployed contracts | copy source, change treasury address | weak — immutability locks a deployed instance, not the fork. |
-| **AruvenFactory + RevenueShareRouter (primary)** | factory deploys an immutable router with fixed local/flagship destinations and BPS. The third-party `AruvenFeeHook` must be deployed with that router as its immutable fee recipient; until this hook wiring is completed, the share is not active | strong after hook wiring — router callers cannot alter the split or destinations. |
+| **AruvenFactory + RevenueShareRouter (primary)** | factory deploys an immutable router with fixed local/flagship destinations and BPS. The third-party `AruvenFeeHook` must be deployed with that router as its immutable fee recipient and registered through `registerFeeHook`; `isRevenueShareActive(vault)` remains false until registration. The share is not active before this wiring | strong after hook wiring — router callers cannot alter the split or destinations. |
 | Non-technical (support) | Source-available license (Uniswap-BSL-style: free use, commercial = pay), "ARUVEN-powered" badge, indexer/dashboard integration only for factory launches, cluster liquidity & shared agent infra | soft moat — serious teams comply for clean legal/listing posture and visibility. |
 
 Honest limits: nothing stops a from-scratch clone signing "ARUVEN-style" (as pump.fun clones prove). What we retain: the name, the audited code, the dashboard, and the easiest on-ramp.
