@@ -7,12 +7,12 @@ import {AruvenVault} from "../src/AruvenVault.sol";
 import {IAruvenVault} from "../src/AruvenVault.sol";
 import {AruvenFactory} from "../src/AruvenFactory.sol";
 import {AruvenRevenueShareRouter} from "../src/AruvenRevenueShareRouter.sol";
+import {AruvenFeeHookDeployer} from "../src/AruvenFeeHookDeployer.sol";
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {AruvenGovernor} from "../src/AruvenGovernor.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {IERC20Burnable} from "../src/IERC20Burnable.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {Hooks} from "@uniswap/v4-core/src/libraries/Hooks.sol";
 
 contract MockStable is ERC20 {
     constructor() ERC20("Mock USDG", "mUSDG") {}
@@ -33,22 +33,6 @@ contract MockPriceFeed {
     }
 }
 
-contract MockFeeHookRegistration {
-    address public immutable vault;
-    address public immutable hookGovernance;
-    address public immutable poolManager;
-
-    constructor(address vault_, address governance_, address manager_) {
-        vault = vault_;
-        hookGovernance = governance_;
-        poolManager = manager_;
-    }
-
-    function getHookPermissions() external pure returns (Hooks.Permissions memory p) {
-        p.afterSwap = true;
-    }
-}
-
 contract VaultHarness {
     // minimal router that "swaps": transfers amountIn out and sends amountOut of tokenOut
     function swap(address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOut, address vault) external {
@@ -62,6 +46,7 @@ contract AruvenCoreTest is Test {
     AruvenVault vault;
     TimelockController timelock;
     AruvenGovernor governor;
+    AruvenFeeHookDeployer hookDeployer;
     MockStable usdg;
     MockPriceFeed usdgFeed;
     MockPriceFeed aruvenFeed;
@@ -91,6 +76,7 @@ contract AruvenCoreTest is Test {
         usdgFeed = new MockPriceFeed(8, 1e8);
         aruvenFeed = new MockPriceFeed(8, 1e8);
         router = new VaultHarness();
+        hookDeployer = new AruvenFeeHookDeployer();
         vm.warp(1_000_000); // ensure block.timestamp >> lastTradeAt(0) + minInterval
         usdgFeed.setUpdatedAt(block.timestamp);
         aruvenFeed.setUpdatedAt(block.timestamp);
@@ -417,7 +403,7 @@ contract AruvenCoreTest is Test {
     // ---------- factory ----------
 
     function test_FactoryDeployAndEvent() public {
-        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000); // 10%
+        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000, address(hookDeployer)); // 10%
         vm.prank(alice);
         (address t, address v) = factory.launch(
             address(timelock), alice, 100_000e18, 1_500, MAX_TRADE_BPS, DAILY_LOSS_BPS, MIN_INTERVAL, bytes32("meta")
@@ -429,23 +415,34 @@ contract AruvenCoreTest is Test {
     }
 
 
-    function test_FactoryRegistersOnlyHookWiredToRevenueRouter() public {
-        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000);
+    function test_FactoryRegistersOfficialCreate2HookWiredToRevenueRouter() public {
+        AruvenFactory factory = new AruvenFactory(
+            address(timelock), address(vault), 1_000, address(hookDeployer)
+        );
         vm.prank(alice);
         (, address localVault) = factory.launch(
             address(timelock), alice, 100_000e18, 1_500, MAX_TRADE_BPS, DAILY_LOSS_BPS, MIN_INTERVAL, bytes32("meta")
         );
 
         address routerAddress = factory.revenueRouterForVault(localVault);
-        MockFeeHookRegistration hookImpl = new MockFeeHookRegistration(
-            routerAddress, address(timelock), address(0x1234)
-        );
-        address hookAddress = address(0x40); // low 14 bits encode AFTER_SWAP only
-        vm.etch(hookAddress, address(hookImpl).code);
+        address manager = address(0x1234);
+        bytes32 codeHash = hookDeployer.initCodeHash(manager, routerAddress, address(timelock));
+        bytes32 salt;
+        for (uint256 i; ; ++i) {
+            salt = bytes32(i);
+            address predicted = address(
+                uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(hookDeployer), salt, codeHash))))
+            );
+            if ((uint160(predicted) & 0x3fff) == 0x40) break;
+        }
 
+        address hook = hookDeployer.deploy(manager, routerAddress, address(timelock), salt);
+        assertEq((uint160(hook) & 0x3fff), 0x40);
         vm.prank(alice);
-        factory.registerFeeHook(localVault, hookAddress);
-        assertEq(factory.feeHookForVault(localVault), hookAddress);
+        factory.registerFeeHook(localVault, manager, salt, hook);
+
+        assertEq(factory.feeHookForVault(localVault), hook);
+        assertTrue(factory.isRevenueShareActive(localVault));
     }
 
     function test_FactoryRevenueRouterSplitsFees() public {
