@@ -53,7 +53,12 @@ class Signer:
         key = private_key_hex.removeprefix("0x").strip()
         if len(key) != 64:
             raise SignerError("private key must be 32 bytes hex")
-        self._key = bytes.fromhex(key)
+        try:
+            self._key = bytes.fromhex(key)
+        except ValueError as exc:
+            raise SignerError("private key must be hexadecimal") from exc
+        if chain_id <= 0:
+            raise SignerError("chain_id must be positive")
         self.chain_id = chain_id
         self.address = self._derive_address(self._key)
 
@@ -72,39 +77,67 @@ class Signer:
         return secp256k1.sign(self._key, msg_hash)
 
     def sign_tx(self, tx: dict) -> str:
-        """tx fields: nonce, to, value, data, max_fee, priority_fee, gas_limit."""
+        """Sign an EIP-1559 type-2 transaction and return its raw hex encoding.
+
+        The unsigned signing payload is keccak256(0x02 || RLP(fields 0..8)).
+        Signed fields are [chainId, nonce, priorityFee, maxFee, gasLimit,
+        to, value, data, accessList, yParity, r, s].
+        """
         from . import secp256k1
-        payload = [
-            tx["nonce"],
-            tx.get("chain_id", self.chain_id),
-            tx["priority_fee"],
-            tx["max_fee"],
-            tx["gas_limit"],
-            bytes.fromhex(tx["to"].removeprefix("0x")),
-            tx.get("value", 0),
-            bytes.fromhex(tx["data"].removeprefix("0x")),
-            [],
+
+        required = ("nonce", "to", "priority_fee", "max_fee", "gas_limit")
+        if any(name not in tx for name in required):
+            raise SignerError("missing required transaction field")
+
+        chain_id = tx.get("chain_id", self.chain_id)
+        nonce = tx["nonce"]
+        priority_fee = tx["priority_fee"]
+        max_fee = tx["max_fee"]
+        gas_limit = tx["gas_limit"]
+        value = tx.get("value", 0)
+
+        for name, number in (
+            ("chain_id", chain_id), ("nonce", nonce),
+            ("priority_fee", priority_fee), ("max_fee", max_fee),
+            ("gas_limit", gas_limit), ("value", value),
+        ):
+            if not isinstance(number, int) or isinstance(number, bool) or number < 0:
+                raise SignerError(f"{name} must be a non-negative integer")
+        if chain_id == 0 or gas_limit == 0:
+            raise SignerError("chain_id and gas_limit must be positive")
+        if priority_fee > max_fee:
+            raise SignerError("priority_fee cannot exceed max_fee")
+
+        try:
+            to_hex = tx["to"].removeprefix("0x")
+            data_hex = tx.get("data", "0x").removeprefix("0x")
+            if len(to_hex) != 40 or len(data_hex) % 2:
+                raise ValueError("invalid address or odd-length data")
+            to = bytes.fromhex(to_hex)
+            data = bytes.fromhex(data_hex)
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise SignerError("to must be a 20-byte address and data must be even-length hex") from exc
+
+        access_list = tx.get("access_list", [])
+        if not isinstance(access_list, (list, tuple)):
+            raise SignerError("access_list must be a list")
+
+        unsigned_fields = [
+            chain_id,
+            nonce,
+            priority_fee,
+            max_fee,
+            gas_limit,
+            to,
+            value,
+            data,
+            access_list,
         ]
-        signing_hash = keccak256(rlp_encode(payload))
-        r, s, rec = secp256k1.sign(self._key, signing_hash)
-        signed = [
-            tx["nonce"],
-            self.chain_id,
-            tx["priority_fee"],
-            tx["max_fee"],
-            tx["gas_limit"],
-            bytes.fromhex(tx["to"].removeprefix("0x")),
-            tx.get("value", 0),
-            bytes.fromhex(tx["data"].removeprefix("0x")),
-            [],
-            [],
-            b"",  # signature y-parity placeholder; replaced below
-        ]
-        # build type-2 payload with parity
-        raw = bytes([0x02]) + rlp_encode([
-            tx["nonce"], self.chain_id, tx["priority_fee"], tx["max_fee"], tx["gas_limit"],
-            bytes.fromhex(tx["to"].removeprefix("0x")), tx.get("value", 0),
-            bytes.fromhex(tx["data"].removeprefix("0x")),
-            r, s, rec,
-        ])
+        signing_hash = keccak256(b"\\x02" + rlp_encode(unsigned_fields))
+        r, signature_s, y_parity = secp256k1.sign(self._key, signing_hash)
+        if y_parity not in (0, 1):
+            raise SignerError("invalid ECDSA recovery parity")
+
+        signed_fields = unsigned_fields + [y_parity, r, signature_s]
+        raw = b"\\x02" + rlp_encode(signed_fields)
         return "0x" + raw.hex()
