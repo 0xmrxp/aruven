@@ -13,7 +13,7 @@ from aruven_backend.config import BackendConfig
 from aruven_backend.indexer import Indexer, Rpc, TOPICS
 from aruven_backend.api import create_app
 from aruven_backend import secp256k1
-from aruven_backend.signer import Signer, rlp_encode, keccak256
+from aruven_backend.signer import Signer, SignerError, rlp_encode, keccak256
 
 VAULT = "0x" + "aa" * 20
 TOKEN = "0x" + "bb" * 20
@@ -288,11 +288,15 @@ class TestSigner(unittest.TestCase):
             "nonce": 0, "to": VAULT, "value": 0,
             "data": "0x", "priority_fee": 10, "max_fee": 9, "gas_limit": 21000,
         }
-        with self.assertRaises(Exception):
+        with self.assertRaises(SignerError):
             signer.sign_tx(base)
         base["max_fee"] = 10
         base["to"] = "0x1234"
-        with self.assertRaises(Exception):
+        with self.assertRaises(SignerError):
+            signer.sign_tx(base)
+        base["to"] = VAULT
+        base["chain_id"] = 1
+        with self.assertRaises(SignerError):
             signer.sign_tx(base)
 
     def test_rlp_known(self):
