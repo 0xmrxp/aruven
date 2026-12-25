@@ -39,6 +39,23 @@ contract AruvenRevenueShareRouter is ReentrancyGuard {
         feeShareBps = feeShareBps_;
     }
 
+    /// @notice Accept native ETH protocol fees from the official hook.
+    function onNativeFeeReceived() external payable {
+        if (msg.value == 0) revert BadAmount();
+    }
+
+    /// @notice Permissionlessly split accumulated native ETH fees.
+    function distributeNative(uint256 amount) external nonReentrant {
+        if (amount == 0 || amount > address(this).balance) revert BadAmount();
+        uint256 flagshipAmount = Math.mulDiv(amount, feeShareBps, 10_000);
+        uint256 localAmount = amount - flagshipAmount;
+
+        if (localAmount != 0) localVault.onNativeFeeReceived{value: localAmount}();
+        if (flagshipAmount != 0) flagshipVault.onNativeFeeReceived{value: flagshipAmount}();
+
+        emit RevenueDistributed(address(0), amount, flagshipAmount, localAmount);
+    }
+
     function distribute(address token, uint256 amount) external nonReentrant {
         if (token == address(0) || amount == 0 || amount > IERC20(token).balanceOf(address(this))) {
             revert BadAmount();
