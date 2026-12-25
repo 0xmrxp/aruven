@@ -57,6 +57,8 @@ class Signer:
             self._key = bytes.fromhex(key)
         except ValueError as exc:
             raise SignerError("private key must be hexadecimal") from exc
+        if len(self._key) != 32:
+            raise SignerError("private key must decode to exactly 32 bytes")
         if not isinstance(chain_id, int) or isinstance(chain_id, bool) or chain_id <= 0:
             raise SignerError("chain_id must be a positive integer")
         self.chain_id = chain_id
