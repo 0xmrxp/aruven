@@ -271,7 +271,7 @@ class TestSigner(unittest.TestCase):
         self.assertTrue(0 < sig_s <= secp256k1.N // 2)
 
         unsigned = fields[:9]
-        signing_hash = keccak256(b"\\x02" + rlp_encode(unsigned))
+        signing_hash = keccak256(b"\x02" + rlp_encode(unsigned))
         z = int.from_bytes(signing_hash, "big")
         w = pow(sig_s, -1, secp256k1.N)
         pub = secp256k1.privkey_to_pubkey(bytes.fromhex(self.PRIV))
