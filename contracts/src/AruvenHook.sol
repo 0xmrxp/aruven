@@ -50,6 +50,12 @@ abstract contract AruvenHook is IHooks {
         if (address(manager) == address(0) || vault_ == address(0)) revert ZeroAddress__Hook();
         poolManager = manager;
         vault = vault_;
+
+        // Uniswap v4 dispatches hooks from the low 14 address bits. This hook
+        // enables only AFTER_SWAP, so deployments at any other address must fail.
+        Hooks.Permissions memory permissions;
+        permissions.afterSwap = true;
+        Hooks.validateHookPermissions(IHooks(address(this)), permissions);
     }
 
     /// @notice Hook permissions: only afterSwap (see Hooks.Permissions).
