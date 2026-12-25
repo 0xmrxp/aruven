@@ -446,7 +446,7 @@ contract AruvenCoreTest is Test {
     }
 
     function test_FactoryRevenueRouterSplitsFees() public {
-        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000);
+        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000, address(hookDeployer));
         vm.prank(alice);
         (, address localVault) = factory.launch(
             address(timelock), alice, 100_000e18, 1_500, MAX_TRADE_BPS, DAILY_LOSS_BPS, MIN_INTERVAL, bytes32("meta")
@@ -470,21 +470,21 @@ contract AruvenCoreTest is Test {
     event Launch(address indexed token, address indexed vault, address indexed creator, uint256 feeShareBps, bytes32 metaHash);
 
     function test_FactoryEnforcesMinShare() public {
-        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000);
+        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000, address(hookDeployer));
         vm.prank(alice);
         vm.expectRevert(AruvenFactory.ShareTooLow.selector);
         factory.launch(address(timelock), alice, 100e18, 999, 500, 200, 3600, bytes32("meta"));
     }
 
     function test_FactoryCapsShare() public {
-        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000);
+        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 1_000, address(hookDeployer));
         vm.prank(alice);
         vm.expectRevert(AruvenFactory.ShareTooHigh.selector);
         factory.launch(address(timelock), alice, 100e18, 2_001, 500, 200, 3600, bytes32("meta"));
     }
 
     function test_FactoryMaxShareSanity() public {
-        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 2_000);
+        AruvenFactory factory = new AruvenFactory(address(timelock), address(vault), 2_000, address(hookDeployer));
         assertEq(factory.MAX_SHARE_BPS(), 2_000);
         assertEq(factory.minShareBps(), 2_000);
     }
