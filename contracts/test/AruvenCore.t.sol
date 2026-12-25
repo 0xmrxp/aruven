@@ -136,6 +136,13 @@ contract AruvenCoreTest is Test {
 
     // ---------- vault: roles ----------
 
+    function test_TimelockKeepsSelfAdminAndRemovesDeployerAdmin() public view {
+        assertTrue(timelock.hasRole(bytes32(0), address(timelock)));
+        assertFalse(timelock.hasRole(bytes32(0), deployer));
+        assertTrue(timelock.hasRole(keccak256("AGENT_ROLE"), agent));
+        assertTrue(timelock.hasRole(keccak256("BURNER_ROLE"), burner));
+    }
+
     function test_AgentRoleEnforcedByTimelock() public view {
         assertTrue(IAccessControl(address(timelock)).hasRole(keccak256("AGENT_ROLE"), agent));
         assertFalse(IAccessControl(address(timelock)).hasRole(keccak256("AGENT_ROLE"), alice));
