@@ -155,7 +155,13 @@ contract AruvenVault is IAruvenVault, ReentrancyGuard {
     }
 
     // ---- fee intake ----
-    /// @notice Receive protocol fees from the hook. Anyone may route tokens here.
+    /// @notice Receive native-ETH protocol fees from the hook or revenue router.
+    function onNativeFeeReceived() external payable nonReentrant {
+        if (msg.value == 0) revert BadAmount();
+        emit FeeReceived(address(0), msg.value);
+    }
+
+    /// @notice Receive ERC-20 protocol fees from the hook or revenue router.
     function onFeeReceived(address token, uint256 amount) external nonReentrant {
         if (token == address(0) || amount == 0) revert BadAmount();
         IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
