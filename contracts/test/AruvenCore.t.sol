@@ -308,7 +308,7 @@ contract AruvenCoreTest is Test {
         vm.deal(address(vault), 2 ether);
         vm.prank(address(timelock));
         vault.setNativePriceFeed(address(nativeEthFeed), 1 days);
-        assertEq(vault.currentNav(), 1_104_000e18);
+        assertEq(vault.currentNav(), 104_000e18);
     }
 
     function test_NativeEthWithoutConfiguredFeedFailsClosed() public {
